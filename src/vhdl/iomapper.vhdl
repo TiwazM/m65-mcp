@@ -1191,8 +1191,9 @@ begin
     end generate;
 
 
-  -- @IO:GS $FFDF000-$FFDFFFF MCP:MCP M65-MCP, the MEGA65 Mathematics Coprocessor (src/mcp/README.md), in the vFPGA's slot
-  mcp0: if target = mega65r6 generate
+  -- @IO:GS $FFDF100-$FFDF7FF MCP:MCP M65-MCP, the MEGA65 Mathematics Coprocessor (src/mcp/README.md), in the vFPGA's slot
+  -- (branch nexys-mcp2: the unit at version 2, without the vertex path, so that it fits the Nexys4 DDR)
+  mcp0: if target = mega65r6 or target = nexys4ddr_widget generate
     mcp_unit: entity work.mcp
       port map (
       clock => cpuclock,
@@ -2366,8 +2367,9 @@ begin
       else
         vfpga_cs <= '0';
       end if;
-      -- $FFDFxxx (the CPU routes the 4 KB to this slot): the M65-MCP, all of it
-      if address(19 downto 12) = x"DF" then
+      -- $FFDFxxx (the CPU routes the 4 KB to this slot): the M65-MCP at
+      -- $100-$7FF ($000-$0FF and $800-$FFF unused at version 2)
+      if address(19 downto 12) = x"DF" and address(11) = '0' and address(10 downto 8) /= "000" then
         mcp_cs <= '1';
       else
         mcp_cs <= '0';

@@ -1,5 +1,22 @@
 # M65-MCP - the MEGA65 Mathematics Coprocessor
 
+> **Branch `nexys-mcp2`: a trial for the Nexys4 DDR.** The Nexys' FPGA
+> (Artix-7 A100T) has no room for the whole unit, so on this branch the
+> MCP is at **version 2**: the scalar FPU, vectors, matrices and programs,
+> at `$FFDF100-$FFDF7FF`, without the geometry accelerator (no vertex
+> array, no result buffer, none of MCP-3's commands). The unit's sources
+> are those of commit `75a90bee8`; that commit's `src/mcp` holds the
+> documents, tests and demos that match it ([`MCP1.md`](../src/mcp/MCP1.md)
+> and [`MCP2.md`](../src/mcp/MCP2.md) describe it), while the rest of
+> `src/mcp` here still describes version 3.
+>
+> Build: `NO_FLASHMENU=0 zsh m65build/run-target.sh nexys4ddr-widget`.
+> The design fills the chip (nearly every slice in use) and does not meet
+> timing on the 40.5 MHz clock, like upstream's own
+> Nexys build but on more paths; whether it runs on a board is what the
+> trial is for. The R2 has the same FPGA and less room: it does not fit
+> there. The R6 built from this branch gets version 2 as well.
+
 A variant of the [MEGA65 core](https://github.com/MEGA65/mega65-core)
 (branch `development`) with an FP32 and vector coprocessor in the spirit of
 an early-1990s expansion. It has three instruction groups:
