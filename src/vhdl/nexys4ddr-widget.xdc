@@ -17,13 +17,18 @@ set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets clocks1/CLKOUT0]
 
 ## Make Ethernet clocks unrelated to other clocks to avoid erroneous timing
 ## violations, and hopefully make everything synthesise faster.
+## (As mega65r2.xdc does. The clocks have no names of their own here, so
+## these are the ones Vivado derives: CLKOUT2 81 MHz, CLKOUT3 40.5 MHz the
+## CPU's, CLKOUT4 27 MHz, u_clock50 and u_clock200 the Ethernet's. The names
+## this file had before, cpuclock and ethclock, match no clock any more, and
+## the 505 paths between the CPU and the Ethernet were timed as if related.)
 set_clock_groups -asynchronous \
-     -group { cpuclock hdmi_clk_OBUF vdac_clk_OBUF clock162 clock325 } \
-     -group { CLKFBOUT clk_fb_eth clock100 clock200 eth_clock_OBUF } \
+     -group { CLKOUT2 CLKOUT3 CLKOUT4 } \
+     -group { u_clock50 u_clock200 }
 
 # Deal with more false paths crossing ethernet / cpu clock domains
-set_false_path -from [get_clocks cpuclock] -to [get_clocks ethclock]
-set_false_path -from [get_clocks ethclock] -to [get_clocks cpuclock]
+set_false_path -from [get_clocks CLKOUT3] -to [get_clocks u_clock50]
+set_false_path -from [get_clocks u_clock50] -to [get_clocks CLKOUT3]
 
 
 ## Switches
