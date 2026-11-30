@@ -68,9 +68,11 @@ None open.
   Hyppo's freeze list is as it was, and a freeze slot on the SD card is
   512 KB, of which a freeze takes about 454 KB already: the 128 KB at
   `$60000-$7FFFF` do not fit, and are neither saved nor restored. Xemu's
-  `-ram512` is the CPU's side only: its VIC-IV does not show from there.
-  And neither that core nor MEMM ([`../memm`](../memm/)) has run on a
-  MEGA65 yet (2026-11-30).
+  `-ram512` is for the CPU and the DMA; its VIC-IV shows a text screen
+  from there, but takes no character set from above `$60000`. And neither
+  that core nor MEMM ([`../memm`](../memm/)) has run on a MEGA65 yet
+  (2026-11-30): `MEMTEST` on MEMM's disk is the test of the memory for
+  that day.
 - **A JTAG load now and then does not take** and the board starts the core
   in its flash. The tools check MID and load again.
 - **`hwtest.sh -`** (no load) only works on a freshly started machine: the

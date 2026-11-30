@@ -1,5 +1,6 @@
 """test: MEMM in Xemu, from the disk image: the start-up chain, the two
-example programs, a reset, and the same disk on a machine without the
+example programs, a reset, the memory test (and its twin that damages what
+it tests, which must say so), and the same disk on a machine without the
 extended memory.
 
     python3 -I src/memm/test.py
@@ -10,6 +11,7 @@ option -ram512 it has the 512K, without it it is the MEGA65 as it comes.
 Needs m65rs (MEGA65 Studio).
 """
 import os
+import re
 import subprocess
 import sys
 import time
@@ -56,6 +58,14 @@ def screen():
     return [l.rstrip() for l in m65("screenshot", "--plain").splitlines() if l.strip()]
 
 
+def where(line, got, i):
+    """where line is in got, from i on (a compiled expression: the first line it is all of); -1 nowhere"""
+    for j in range(i, len(got)):
+        if line.fullmatch(got[j]) if isinstance(line, re.Pattern) else line == got[j]:
+            return j
+    return -1
+
+
 def expect(what, want, after=None):
     """the lines of want on the screen, in order, within 30 s (after: only below the last line that starts so)"""
     t0 = time.time()
@@ -66,10 +76,11 @@ def expect(what, want, after=None):
             got = got[at[-1] + 1:] if at else []
         i, missing = 0, []
         for l in want:
-            if l in got[i:]:
-                i = got.index(l, i) + 1
+            j = where(l, got, i)
+            if j < 0:
+                missing.append(l.pattern if isinstance(l, re.Pattern) else l)
             else:
-                missing.append(l)
+                i = j + 1
         if not missing and got and got[-1] == "READY.":
             print(f"PASS {what}")
             return
@@ -85,6 +96,15 @@ def expect(what, want, after=None):
 
 def run(name):
     m65("type", f'run"{name.lower()}"~M')
+
+
+def wait(text, seconds=60):
+    """until a line of the screen has text in it"""
+    t0 = time.time()
+    while time.time() - t0 < seconds:
+        if any(text in l for l in screen()):
+            return
+        time.sleep(0.5)
 
 
 def main():
@@ -110,6 +130,34 @@ def main():
         expect("a reset finds it resident", [
             "MEMM 1.0 - MEGA65 EXTENDED MEMORY MANAGER", "ALREADY RESIDENT.",
             "128K EXTENDED MEMORY: 2 MODULES, 126K FREE"])
+        run("MEMTEST")
+        wait("GO ON (Y/N)?")
+        m65("type", "y")
+        wait("PASSES 2, ERRORS 0")
+        m65("type", " ")
+        expect("the memory test: two passes and more, no errors", [
+            "MEMM IS RESIDENT THERE, AND THE TEST ERASES IT. GO ON (Y/N)? Y",
+            "  PATTERNS $00 $FF $55 $AA    OK", "  OWN ADDRESS                 OK",
+            "  RANDOM DATA                 OK", "  MARCH                       OK",
+            "  DMA FILL                    OK", "  DMA COPY                    OK",
+            "  THROUGH THE MAP             OK", "  THE LOWER 384K UNCHANGED    OK",
+            "  THE VIC-IV SHOWS FROM IT    OK",
+            re.compile(r"STOPPED AFTER \d+ PASSES: NO ERRORS\."), "THE EXTENDED MEMORY IS CLEARED."], after='RUN"MEMTEST"')
+        m65("type", "boot~M")
+        expect("after it, BOOT loads the modules again", [
+            "HELLO.MEM LOADED HIGH AT $60100, 84 BYTES",
+            "128K EXTENDED MEMORY: 2 MODULES, 126K FREE"], after="BOOT")
+        m65("prg", "-r", os.path.join(HERE, "out", "memtest-fault.prg"))
+        wait("GO ON (Y/N)?")
+        m65("type", "y")
+        wait("PASSES 1, ERRORS 5")
+        m65("type", " ")
+        expect("the memory test with faults put in: it names them", [
+            "  RANDOM DATA                 2 ERRORS", re.compile(r"    \$6A123 WROTE \$.. READ \$.."),
+            "  MARCH                       2 ERRORS", "    $7FFFF WROTE $FF READ $3C",
+            "  THE LOWER 384K UNCHANGED    NO: IT CHANGED",
+            "  4K BLOCKS WITH ERRORS, FROM $60000: ..........X....................X",
+            re.compile(r"STOPPED AFTER \d+ PASSES: \d+ ERRORS\.")])
         start()
         expect("384K: the loader says so and goes on", [
             "MEMM 1.0 - MEGA65 EXTENDED MEMORY MANAGER", "NO EXTENDED MEMORY: THIS CORE HAS 384K.",
@@ -117,6 +165,9 @@ def main():
         run("HELLO")
         expect("384K: a program finds no manager", [
             "NO MEMM HERE: A 384K CORE, OR MEMM.SYS HAS NOT RUN"], after='RUN"HELLO"')
+        run("MEMTEST")
+        expect("384K: the memory test finds none", [
+            "NO EXTENDED MEMORY: THIS CORE HAS 384K."], after='RUN"MEMTEST"')
     finally:
         stop()
     sys.exit(1 if failed else 0)

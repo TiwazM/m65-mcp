@@ -33,6 +33,7 @@ passes there. It has not run on a MEGA65 yet.
 | `modules/mcplib.asm` | `MCPLIB.MEM`, the M65-MCP SDK's library as a module |
 | `examples/hello.asm` | a program that calls `HELLO` |
 | `examples/mcpdemo.asm` | a program that calculates with the MCP and prints through `MCPLIB` |
+| `memtest.asm` | `MEMTEST`, a test of the extended memory itself (see "MEMTEST" below) |
 | `tools/mkd81.py` | makes the disk image |
 | `build.sh`, `test.py` | build everything into `out/`; try it in Xemu |
 
@@ -46,10 +47,10 @@ zsh src/memm/build.sh           # out/memm.d81, and the files in it
   It starts, loads the modules and stops at `READY.`; then `RUN"HELLO"` and
   `RUN"MCPDEMO"`.
 - **On a MEGA65** with a 512 KB core: copy `memm.d81` to the SD card, mount
-  it, and type `BOOT`.
+  it, and type `BOOT`. `RUN"MEMTEST"` tests the memory itself.
 
 `python3 -I src/memm/test.py` does the first by itself and compares the
-screens, with the extended memory and without.
+screens, with the extended memory and without: ten checks.
 
 ## The memory
 
@@ -130,6 +131,74 @@ back when they are done. The code that calls them, and `+memm_library`
 itself, must be below `$4000`: whatever the program has at `$4000-$7FFF`
 is out of sight during a call.
 
+## MEMTEST
+
+`RUN"MEMTEST"` tests the 128 KB themselves: the first thing to run on a
+new core, before anything is trusted to that memory.
+
+```
+MEMTEST 1.0 - THE 128K OF EXTENDED MEMORY, $60000-$7FFFF
+PASS 1
+  PATTERNS $00 $FF $55 $AA    OK
+  OWN ADDRESS                 OK
+  RANDOM DATA                 OK
+  MARCH                       OK
+  DMA FILL                    OK
+  DMA COPY                    OK
+  THROUGH THE MAP             OK
+  THE LOWER 384K UNCHANGED    OK
+  THE VIC-IV SHOWS FROM IT    OK
+PASSES 7, ERRORS 0 - ANY KEY STOPS
+```
+
+It goes on, pass after pass, until a key is pressed, with other random
+numbers in every pass, so it can be left running while the FPGA gets
+warm. A pass takes about five seconds (in Xemu). The first is printed in
+full, a later one only if it found something.
+
+It writes all of the memory. If MEMM is resident it asks first; when it
+stops the memory is empty, and `BOOT` loads the modules again. On a core
+with 384 KB it says `NO EXTENDED MEMORY: THIS CORE HAS 384K.` and ends.
+
+| | what it does | what it finds |
+|---|---|---|
+| `PATTERNS` | every byte written with `$00`, `$FF`, `$55`, `$AA` and read | a bit that does not hold a 0 or a 1 |
+| `OWN ADDRESS` | every byte holds a number made of its own address, then the opposite | two addresses that are one byte, or an address that is none: the decoding of the 32 new block RAMs |
+| `RANDOM DATA` | 128 KB of random numbers, written and then read, twice | the same at any distance, and whatever depends on the data |
+| `MARCH` | a March C-: up through the memory and down, every byte read and at once written with the opposite | a write that changes another byte; a read right after a write |
+| `DMA FILL` | the DMA fills it, the CPU reads it | the DMA's way to this memory |
+| `DMA COPY` | the DMA copies the ROM (`$20000-$3FFFF`) into it, then its lower half to its upper half; the CPU compares | the same both ways, with data that is not a pattern |
+| `THROUGH THE MAP` | written by its address and read through a `MAP` window at `$6000`, then the other way round | the way MEMM's modules are called |
+| `THE LOWER 384K UNCHANGED` | `$00200-$5FFFF` summed before the tests and after | a write to the extended memory that lands below it |
+| `THE VIC-IV SHOWS FROM IT` | a sprite over a screen in four places of the memory, once all filled squares, once all spaces: it must collide with the first only | the VIC-IV's own way to the memory (its `chipram_size`) |
+
+The VIC-IV's check is in the first pass only, because it shows: the
+screen is squares and spaces for a second. It first tries itself on a
+screen in the lower memory, and says `NOT TESTED: THE CHECK DOES NOT WORK
+HERE` if that fails.
+
+An error names its place, and the first four of each check are shown:
+
+```
+  RANDOM DATA                 2 ERRORS
+    $6A123 WROTE $58 READ $59
+    $6A123 WROTE $F1 READ $F0
+  4K BLOCKS WITH ERRORS, FROM $60000: ..........X.....................
+```
+
+The last line has a character for each 4 KB, which is one block RAM of
+the FPGA. As a rule, errors that stay in the same blocks point at the
+build, and errors anywhere, in other places every pass, at timing.
+
+It runs at 40 MHz and with interrupts off while it tests. It does not
+test the lower 384 KB, and not whether the memory keeps its contents
+over a reset (MEMM's `ALREADY RESIDENT.` after one shows that).
+
+`build.sh` builds a second one, `out/memtest-fault.prg` (`-DFAULT=1`),
+that damages what it tests: a bit at `$6A123`, a byte at `$7FFFF`, and a
+write to `$41234`. `test.py` runs both: the one must find nothing, the
+other exactly that.
+
 ## The core
 
 This branch's core has the RAM: the M65-MCP's core with its chip RAM
@@ -147,8 +216,9 @@ RAMs, the 512 KB take 128.
   the core with 384 KB uses 130.5 of them. This branch's Makefile builds
   the 512 KB for every board, so those two do not build from it.
 - **Xemu** has 384 KB as well; the `mcp` branch of TiwazM/xemu_ai_agent
-  has an option for the rest, `-ram512` (the CPU's side of it: its VIC-IV
-  does not show from there).
+  has an option for the rest, `-ram512`: for the CPU and the DMA, and its
+  VIC-IV shows a text screen from there (MEMTEST's check). A character
+  set above `$60000` it does not take from there.
 
 Nothing in the system uses the new part: the ROM and BASIC 65 know
 384 KB, and on a core without it a write there is dropped. From BASIC 65:

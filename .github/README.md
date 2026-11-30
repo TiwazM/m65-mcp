@@ -8,7 +8,8 @@
 > its high memory: at start-up `MEMM.SYS` loads the modules that
 > `CONFIG.SYS` names (`DEVICEHIGH=MCPLIB.MEM`) into that RAM, and any
 > program can then find a module by name and call it. Its first tenant is
-> the MCP SDK's library.
+> the MCP SDK's library. `MEMTEST`, on the same disk, tests the new
+> memory itself.
 >
 > Where it stands (2026-11-30): it works in Xemu, with the `mcp` branch's
 > option `-ram512`; the R6 core with the 512 KB builds and meets timing
