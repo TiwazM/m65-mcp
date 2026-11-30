@@ -177,5 +177,8 @@ src/mcp/demo/show/out/
 # M65-MCP SDK examples (src/mcp/sdk/run.py)
 src/mcp/sdk/out/
 
+# MEMM's files and disk image (src/memm/build.sh)
+src/memm/out/
+
 # Python bytecode
 __pycache__/
