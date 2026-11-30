@@ -18,7 +18,10 @@ MEGA65 the loader says so and goes on, and a program that asks for a
 module is told there is none.
 
 **Where it stands (2026-11-30):** all of it works in Xemu, and its test
-passes there. It has not run on a MEGA65 yet.
+passes there. On a MEGA65 it has run on one R6, the core loaded over
+JTAG: `MEMTEST` for 31 passes without an error, then what `test.py`
+checks, step by step (the start-up, both examples, a reset, the memory
+test from the disk, and its twin with the faults, which it named).
 
 ## What is here
 
@@ -153,8 +156,8 @@ PASSES 7, ERRORS 0 - ANY KEY STOPS
 
 It goes on, pass after pass, until a key is pressed, with other random
 numbers in every pass, so it can be left running while the FPGA gets
-warm. A pass takes about five seconds (in Xemu). The first is printed in
-full, a later one only if it found something.
+warm. A pass takes about four seconds on an R6 (five in Xemu). The first
+is printed in full, a later one only if it found something.
 
 It writes all of the memory. If MEMM is resident it asks first; when it
 stops the memory is empty, and `BOOT` loads the modules again. On a core
@@ -238,4 +241,7 @@ prints 170 and 85 where the RAM is.
   should call `memm_find` whenever it starts, not once and remember.
 - **Only this core has it.** That is why `memm_find` exists: a program
   that wants to run everywhere carries a fallback.
-- **Tested in Xemu only so far**, not on a MEGA65.
+- **On a MEGA65 it has run on one R6, on one evening** (2026-11-30), the
+  core loaded over JTAG and the disk mounted with `MOUNT "MEMM.D81"`. Not
+  tried: the core from a flash slot, a mount by the freezer, PAL, and a
+  run of hours.

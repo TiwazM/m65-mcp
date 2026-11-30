@@ -12,9 +12,12 @@
 > memory itself.
 >
 > Where it stands (2026-11-30): it works in Xemu, with the `mcp` branch's
-> option `-ram512`; the R6 core with the 512 KB builds and meets timing
-> (`NO_FLASHMENU=0 zsh m65build/run-build.sh`); **neither has run on a
-> MEGA65 yet**. A freeze saves 384 KB as before, so not the new part.
+> option `-ram512`, and **on an R6**: the core with the 512 KB (it builds
+> with `NO_FLASHMENU=0 zsh m65build/run-build.sh` and meets timing),
+> loaded over JTAG, ran `MEMTEST` for 31 passes without an error, MEMM
+> with its examples, and the SDK's six examples. That is one board on one
+> evening; the core has not run from a flash slot yet. A freeze saves
+> 384 KB as before, so not the new part.
 > The rest of this page is the core as on `main`.
 
 A variant of the [MEGA65 core](https://github.com/MEGA65/mega65-core)
