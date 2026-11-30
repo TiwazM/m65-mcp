@@ -64,6 +64,13 @@ None open.
   program in a normal boot that talks to the SD and flash controller
   before the ROM starts. **A core for a flash slot:
   `NO_FLASHMENU=0 zsh m65build/run-build.sh`.**
+- **The 512 KB of chip RAM (branch `memm`): a freeze saves 384 KB.**
+  Hyppo's freeze list is as it was, and a freeze slot on the SD card is
+  512 KB, of which a freeze takes about 454 KB already: the 128 KB at
+  `$60000-$7FFFF` do not fit, and are neither saved nor restored. Xemu's
+  `-ram512` is the CPU's side only: its VIC-IV does not show from there.
+  And neither that core nor MEMM ([`../memm`](../memm/)) has run on a
+  MEGA65 yet (2026-11-30).
 - **A JTAG load now and then does not take** and the board starts the core
   in its flash. The tools check MID and load again.
 - **`hwtest.sh -`** (no load) only works on a freshly started machine: the

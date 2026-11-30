@@ -1,5 +1,21 @@
 # M65-MCP - the MEGA65 Mathematics Coprocessor
 
+> **Branch `memm`: 512 KB of chip RAM, and a manager for the new part.**
+> A trial of an idea. On this branch the core is built with 512 KB of
+> chip RAM instead of 384 KB, so `$60000-$7FFFF` is RAM that the ROM,
+> BASIC 65 and Hyppo do not use. [`src/memm`](../src/memm/) is **MEMM, the
+> MEGA65 Extended Memory Manager**, which puts it to use the way DOS used
+> its high memory: at start-up `MEMM.SYS` loads the modules that
+> `CONFIG.SYS` names (`DEVICEHIGH=MCPLIB.MEM`) into that RAM, and any
+> program can then find a module by name and call it. Its first tenant is
+> the MCP SDK's library.
+>
+> Where it stands (2026-11-30): it works in Xemu, with the `mcp` branch's
+> option `-ram512`; the R6 core with the 512 KB builds and meets timing
+> (`NO_FLASHMENU=0 zsh m65build/run-build.sh`); **neither has run on a
+> MEGA65 yet**. A freeze saves 384 KB as before, so not the new part.
+> The rest of this page is the core as on `main`.
+
 A variant of the [MEGA65 core](https://github.com/MEGA65/mega65-core)
 (branch `development`) with an FP32 and vector coprocessor in the spirit of
 an early-1990s expansion. It has three instruction groups:
