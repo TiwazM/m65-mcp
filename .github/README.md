@@ -5,17 +5,22 @@
 > MCP is at **version 2**: the scalar FPU, vectors, matrices and programs,
 > at `$FFDF100-$FFDF7FF`, without the geometry accelerator (no vertex
 > array, no result buffer, none of MCP-3's commands). The unit's sources
-> are those of commit `75a90bee8`; that commit's `src/mcp` holds the
-> documents, tests and demos that match it ([`MCP1.md`](../src/mcp/MCP1.md)
-> and [`MCP2.md`](../src/mcp/MCP2.md) describe it), while the rest of
-> `src/mcp` here still describes version 3.
+> are those of commit `75a90bee8`. [`MCP1.md`](../src/mcp/MCP1.md) and
+> [`MCP2.md`](../src/mcp/MCP2.md) describe it; the rest of `src/mcp` here
+> (the reference, the model, the benches, most demos) is for version 3.
+> Of the SDK's examples, `scalar`, `vector`, `matrix` and `basic` use only
+> what version 2 has.
 >
 > Build: `NO_FLASHMENU=0 zsh m65build/run-target.sh nexys4ddr-widget`.
-> The design fills the chip (nearly every slice in use) and does not meet
-> timing on the 40.5 MHz clock, like upstream's own
-> Nexys build but on more paths; whether it runs on a board is what the
-> trial is for. The R2 has the same FPGA and less room: it does not fit
-> there. The R6 built from this branch gets version 2 as well.
+> The design fills the chip (87% of its LUTs, nearly every slice in use).
+> The 40.5 MHz clock misses timing by 1.3 ns on 636 paths, all of them in
+> the CPU; the MCP's own paths are met, by 1.6 ns. That is with the Nexys'
+> constraint file put right, which this branch does: it no longer kept the
+> CPU's clock and the Ethernet's apart, and built without that change the
+> same design misses by 6.6 ns on 3,800 paths (upstream's `development`
+> without the MCP, built here: 7.3 ns on 1,448). Whether it runs on a board
+> is what the trial is for. The R2 has the same FPGA and less room: it does
+> not fit there. The R6 built from this branch gets version 2 as well.
 
 A variant of the [MEGA65 core](https://github.com/MEGA65/mega65-core)
 (branch `development`) with an FP32 and vector coprocessor in the spirit of
