@@ -41,7 +41,7 @@ entity gs4510 is
     chipram_1mb : std_logic := '0';
 
     cpufrequency : integer := 40;
-    chipram_size : integer := 393216;
+    chipram_size : integer := 524288;
     target : mega65_target_t := mega65r2);
   port (
     mathclock : in std_logic;

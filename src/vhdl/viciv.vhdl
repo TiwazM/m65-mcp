@@ -54,7 +54,7 @@ use work.all;
 
 entity viciv is
   generic (
-    chipram_size : integer := 393216;
+    chipram_size : integer := 524288;
     hyper_installed : boolean := false
     );
   Port (
