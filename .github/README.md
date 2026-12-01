@@ -1,31 +1,5 @@
 # M65-MCP - the MEGA65 Mathematics Coprocessor
 
-> **Since release v1.2: 512 KB of chip RAM, and a manager for the new
-> part.** The core is built with 512 KB of chip RAM instead of 384 KB,
-> so `$60000-$7FFFF` is RAM that the ROM, BASIC 65 and Hyppo do not use.
-> [`src/memm`](../src/memm/) is **MEMM, the
-> MEGA65 Extended Memory Manager**, which puts it to use the way DOS used
-> its high memory: at start-up `MEMM.SYS` loads the modules that
-> `CONFIG.SYS` names (`DEVICEHIGH=MCPLIB.MEM`) into that RAM, and any
-> program can then find a module by name and call it. Its first tenant is
-> the MCP SDK's library. `MEMTEST`, on the same disk, tests the new
-> memory itself.
->
-> Where it stands (2026-12-01): it works in Xemu, with the `mcp` branch's
-> option `-ram512`, and **on an R6**. The core with the 512 KB (it builds
-> with `NO_FLASHMENU=0 zsh m65build/run-build.sh` and meets timing) and
-> the disk are release
-> [v1.2](https://github.com/TiwazM/m65-mcp/releases/tag/v1.2): loaded
-> over JTAG, that core passed `MEMTEST`, MEMM with its examples, and the
-> SDK's six examples. The build before it
-> ([v1-512k](https://github.com/TiwazM/m65-mcp/releases/tag/v1-512k), the
-> same but for the 720p work below) did so from a flash slot as well,
-> `MEMTEST` for 73 passes without an error. That is one board on two
-> evenings. A freeze saves 384 KB as before, so not the new part.
-> It began on the branch `memm`, which `main` took in with release
-> v1.2. Up to v1 the core has 384 KB, and the first version of the 720p
-> (below).
-
 A variant of the [MEGA65 core](https://github.com/MEGA65/mega65-core)
 (branch `development`) with an FP32 and vector coprocessor in the spirit of
 an early-1990s expansion. It has three instruction groups:
@@ -49,6 +23,10 @@ Ordinary MEGA65 software reaches it through memory-mapped commands at
   [releases page](https://github.com/TiwazM/xemu_ai_agent/releases)
   ([`src/mcp/README.md`](../src/mcp/README.md), "Without a MEGA65")
 
+Since release v1.2 the core also has **512 KB of chip RAM** in place of
+384 KB, and **MEMM**, a manager for the new part
+([below](#512-kb-of-chip-ram-and-memm)).
+
 ## Getting it
 
 A core file for the MEGA65 R6 is on the
@@ -56,8 +34,12 @@ A core file for the MEGA65 R6 is on the
 SD card and put it into a slot with the MEGA65's flash menu (NO SCROLL held
 at power-on), as any other core. It is the MEGA65 as before with the MCP
 added, since v1.2 with 512 KB of chip RAM, and with HDMI at 720p as an
-option (below). The R6 is the only board
-the MCP is built for.
+option (below). The R6 is the only board the MCP is built for.
+
+The newest release,
+[v1.2](https://github.com/TiwazM/m65-mcp/releases/tag/v1.2), has the core
+file (`.cor`), the same bitstream as a `.bit` for a load over JTAG, and
+`memm.d81`, the disk with MEMM and the memory test.
 
 The design and its decisions are in [`src/mcp/MCP.md`](../src/mcp/MCP.md).
 
@@ -82,6 +64,77 @@ The design and its decisions are in [`src/mcp/MCP.md`](../src/mcp/MCP.md).
   73 unlit). Built and passes on the board.
 
 See [`src/mcp/README.md`](../src/mcp/README.md).
+
+## 512 KB of chip RAM, and MEMM
+
+The MEGA65 has 384 KB of chip RAM, `$00000-$5FFFF`. Since release v1.2
+this core has 512 KB: **128 KB more, at `$60000-$7FFFF`**. The ROM,
+BASIC 65 and Hyppo know nothing of the new part, so all of it is free for
+programs, and the CPU, the DMA and the VIC-IV reach it as they reach the
+rest. From BASIC 65:
+
+```
+POKE $60000,170:POKE $7FFFF,85:PRINT PEEK($60000);PEEK($7FFFF)
+```
+
+prints 170 and 85 where the RAM is; on a core with 384 KB the writes are
+dropped.
+
+**MEMM, the MEGA65 Extended Memory Manager**
+([`src/memm`](../src/memm/README.md)), puts that memory to use the way DOS
+used its high memory. At start-up `MEMM.SYS` loads the **modules** that
+`CONFIG.SYS` names, a line `DEVICEHIGH=MCPLIB.MEM` each, into it, and any
+program can then find a module by name and call it:
+
+```
+MEMM 1.0 - MEGA65 EXTENDED MEMORY MANAGER
+HELLO.MEM LOADED HIGH AT $60100, 84 BYTES
+MCPLIB.MEM LOADED HIGH AT $60200, 1014 BYTES
+128K EXTENDED MEMORY: 2 MODULES, 126K FREE
+```
+
+- **A module** is helper code that stays in the memory: up to 16 KB, a
+  short header and a jump table at its start, mapped to `$4000-$7FFF`
+  for a call. The first two are `HELLO.MEM`, an example, and
+  `MCPLIB.MEM`, the MCP SDK's library, so a program that calculates with
+  the MCP need not carry it.
+- **A program** includes `memm.inc`: `memm_find` looks a module up by its
+  name, `memm_call` calls one of its entries. On a core without the
+  memory `memm_find` says that there is no manager, and the program can
+  do without.
+- **A reset keeps the modules**: the loader finds its own header at
+  `$60000` and loads nothing again. When it is done it runs
+  `AUTOEXEC.BAT`, a BASIC program, if the disk has one.
+- **`MEMTEST`**, on the same disk, tests the 128 KB themselves: nine
+  checks (patterns, addresses, random data, a march, the DMA, a `MAP`
+  window, the lower 384 KB unchanged, the VIC-IV showing a screen from
+  it), pass after pass until a key is pressed.
+
+To try it: copy `memm.d81` from the
+[release](https://github.com/TiwazM/m65-mcp/releases/tag/v1.2) to the SD
+card, then `MOUNT "MEMM.D81"` and `BOOT`; after that `RUN"HELLO"`,
+`RUN"MCPDEMO"` and `RUN"MEMTEST"`. Without a MEGA65: Xemu's `mcp` branch
+(above) with its option `-ram512`.
+
+What to know about it:
+
+- **A freeze does not save the new memory.** Hyppo's list of what a freeze
+  holds is as it was, 384 KB, and a freeze slot has no room for more.
+- **Only this core has it**, and it is built for the R6 only. The R2 and
+  the Nexys4 DDR have no room for the block RAMs; the R3 and R4 have the
+  R6's FPGA, but there is no build for them here.
+- **Where it stands (2026-12-01):** it works in Xemu, and on one MEGA65
+  R6, on two evenings. The core of release v1.2, loaded over JTAG, passed
+  `MEMTEST`, MEMM with its examples and the SDK's six examples; the build
+  before it
+  ([v1-512k](https://github.com/TiwazM/m65-mcp/releases/tag/v1-512k), the
+  same but for the 720p work below) did so from a flash slot as well,
+  `MEMTEST` for 73 passes without an error.
+
+Two of the demos in [`src/mcp/demo`](../src/mcp/README.md) keep their data
+there: `xmas` its two frame buffers, `snowflake` its two grids. How a
+module is written, the memory's layout and the limits are in
+[`src/memm/README.md`](../src/memm/README.md).
 
 ## What differs from the MEGA65 core
 
@@ -138,6 +191,7 @@ newest commit. On top of it:
 | `src/vhdl/mcp.vhdl` | The unit: registers, command queue, programs, scoreboard, vectors and matrices |
 | `src/vhdl/mcp_fpu.vhdl` | Its arithmetic core |
 | `src/vhdl/mcp_ram.vhdl` | Its program memory |
+| [`src/memm/`](../src/memm/README.md) | MEMM: the loader, the modules, two example programs, MEMTEST, and their test in Xemu |
 | `m65build/` | The Vivado build in Docker, and the utilization report |
 
 ## Building and testing
@@ -175,6 +229,14 @@ python3 -I src/mcp/demo/mandel/bench.py
 
 `hwtest.sh` loads the bitstream (volatile; the flash is not touched), runs
 a random script on the board and compares every read with the model's.
+
+MEMM and the memory test (ACME, `m65rs`; the test wants the Xemu of the
+`mcp` branch):
+
+```
+zsh src/memm/build.sh                   # src/memm/out/memm.d81, and the files in it
+python3 -I src/memm/test.py             # the disk in Xemu, with the 512 KB and without
+```
 
 ## History
 
