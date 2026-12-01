@@ -177,6 +177,9 @@ src/mcp/demo/show/out/
 # The Christmas demo's files and disk image (src/mcp/demo/xmas/run.py)
 src/mcp/demo/xmas/out/
 
+# The ray tracer's files and disk image (src/mcp/demo/baubles/run.py)
+src/mcp/demo/baubles/out/
+
 # M65-MCP SDK examples (src/mcp/sdk/run.py)
 src/mcp/sdk/out/
 
