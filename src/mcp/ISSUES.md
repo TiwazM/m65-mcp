@@ -70,10 +70,10 @@ None open.
   `$60000-$7FFFF` do not fit, and are neither saved nor restored. Xemu's
   `-ram512` is for the CPU and the DMA; its VIC-IV shows a text screen
   from there, but takes no character set from above `$60000`. On an R6
-  the core with the full MCP, loaded over JTAG, ran `MEMTEST` (31 passes,
-  no errors), MEMM's checks ([`../memm`](../memm/)) and the SDK's six
-  examples (2026-11-30): one board, one evening, NTSC. It has not run
-  from a flash slot yet.
+  the core with the full MCP, loaded over JTAG and then flashed into a
+  slot (the pre-release `v1-512k`), ran `MEMTEST` (31 and 73 passes, no
+  errors), MEMM's checks ([`../memm`](../memm/)) and the SDK's six
+  examples (2026-11-30): one board, one evening, NTSC.
 - **A core built with the flash menu (NO_FLASHMENU=0) does not stay when
   loaded over JTAG.** On its first boot megaflash asks the FPGA whether it
   was started from flash (`PEEK($D6C5) AND 1`), and if not it starts a
