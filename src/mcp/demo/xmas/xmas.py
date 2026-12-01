@@ -1,6 +1,6 @@
 """xmas: the Christmas demo's data (xmas.asm), prepared on the host.
 
-    python3 -I xmas.py [outdir] [--preview T ...]
+    python3 -I xmas.py [outdir] [--tune] [--preview T ...]
 
 A fir tree with baubles and gifts turns in front of a winter night, a star
 spins on its top, snow falls around it, behind it and in front of it, and
@@ -21,8 +21,8 @@ programs:
              then its pixel, its depth and its clip codes
 
 and the 512 KB core's extended memory holds both frame buffers ($60000 and
-$70000) and Santa's sprites: every pixel on the screen is shown from it,
-and the DMA and the CPU draw into it. The picture behind (64,000 bytes at
+$70000): every pixel on the screen is shown from it, and the DMA and the
+CPU draw into it. The picture behind (64,000 bytes at
 $40000, copied under every frame), a palette animation (128 steps of 128
 colours at $50000) and the baubles' pictures behind it are loaded from the
 disk.
@@ -36,9 +36,12 @@ Writes into outdir (default: out/ beside this file):
     xmas_pv.bin     projection x view for PAL and for NTSC (F0-F15 each)
     xmas_pal.bin    the palette as the demo starts
     xmas_tab.bin    small tables for the drawing
-    xmas_spr.bin    Santa's sleigh and a reindeer: two sprites
+    xmas_tune.bin   the tune: the melody's and the bass's steps, the notes'
+                    frequencies for the SID (PAL's clock, NTSC's)
+    tune.wav        with --tune: the tune as a sound file, to listen to
     xmas.pic        the picture, as a file for BLOAD (two bytes, then it)
-    xmas.pal        the palette animation and the baubles' pixels, likewise
+    xmas.pal        the palette animation, the baubles' pixels and Santa's
+                    pictures, likewise
     preview_<T>.png with --preview: the frame at time T as the host draws
                     it (in floating point: close to the MEGA65's, not it)
 
@@ -539,7 +542,10 @@ def palette(step):
         for j, c in enumerate(cols[:group[1]]):
             pal[group[0] + j] = [max(0, min(255, round(v))) for v in c]
     pal[1] = [255, 255, 255]
-    pal[2], pal[3] = [226, 186, 132], [236, 52, 46]     # the reindeer, the sleigh
+    pal[2], pal[3] = [226, 186, 132], [236, 52, 46]     # Santa's pictures: skin and antlers, red,
+    pal[4], pal[5] = [158, 102, 60], [100, 62, 38]      #   the reindeer, its far legs,
+    pal[6], pal[7] = [236, 192, 72], [44, 150, 74]      #   gold, the sack,
+    pal[120] = [18, 18, 26]                             #   and black (0 is "nothing")
     put(SKY, [grad(SKY_STOPS, j / 31) for j in range(32)])
     put(MOON, ramp((255, 244, 200), 8, lo=0.45))
     put(GROUND, [lerp((30, 44, 96), (236, 244, 255), (j / 15) ** 0.9) for j in range(16)])
@@ -570,59 +576,201 @@ def pal_bytes(pal, first=0, count=256):
     return bytes(sw(pal[first + i][ch]) for ch in range(3) for i in range(count))
 
 
-# ---------------------------------------------------------------- Santa: three sprites
-REINDEER = """
-...................#.#..
-................#..#.#..
-................#.##.#..
-.................###....
-.................##.....
-................#####...
-...............########.
-...............#########
-..............#######...
-.#...........######.....
-.##.##############......
-..################......
-..################......
-..###############.......
-..###.#######.###.......
-..##...#####...##.......
-..##....#.#....##.......
-.##....#...#....##......
-.#....#.....#....#......
-#....#.......#....#.....
-........................
-"""
+# ---------------------------------------------------------------- Santa: pictures drawn into the frame
+# A sleigh (two frames: an arm up, an arm down) and a reindeer (its body,
+# and four frames of legs: a gallop), 21 rows each. They are copied into
+# the frame a column at a time before the tree is drawn, so Santa passes
+# behind it; a pixel of 0 is left out (the DMA's transparent value).
+SANTA_ROWS = 21
 SLEIGH = """
-........................
-.........##.............
-........####............
-.......#####............
-.......######...........
-......#######...........
-......########..........
-.....##########.........
-.##..###########....##..
-.###.############..###..
-.#################.##...
-.####################...
-.###################....
-..#################.....
-...###############......
-....#############.......
-......#.......#.........
-......#.......#......#..
-#.....#.......#.....##..
-####################....
-.##################.....
+................................
+...........RRW..................
+..........RRRR..................
+....GG...WWWWWW.................
+...GGGG..sssks..................
+..GGGGGG.sWWWW..................
+..GGGGGG.WWWWW.{a}
+..GGGGGGRRRWWRR{b}
+..GGGGGRRRRRRRR{c}
+.RGGGGRRRkkkRRRR..sssssssssssss.
+.RRRRRRRRRRRRRRRRR..............
+.RRRRRRRRRRRRRRRRRR........gg...
+.RRRgggggggggggRRRRR......g..g..
+..RRRRRRRRRRRRRRRRRRR.....g..g..
+...RRRRRRRRRRRRRRRRRRR....g.g...
+....RRRRRRRRRRRRRRRRRRRggggg....
+......g.........g...............
+......g.........g.........gg....
+.g....g.........g........g.g....
+.gggggggggggggggggggggggggg.....
+................................
 """
+SLEIGH_ARM = (("s................", "ss...............", "..s.............."),      # down, to the reins
+              (".ss..............", "s................", "................."))      # up
+DEER_BODY = """
+...................a.a..
+................a..a.a..
+................a.aa.a..
+.................aaa....
+.................bb.....
+................bbbbb...
+...............bbbbkbbb.
+...............bbbbbbbbr
+..............bbbbbbb...
+.w...........bbbbbb.....
+.wb.bbbbbbbbbbbbbb......
+..bbbbbbbbbbbbbbbb......
+..bbbbbbbbbbbbbbbb......
+..bbbbbddddddbbbb.......
+"""
+DEER_LEGS = ("""
+..bbd.........dbb.......
+.bb.d..........d.bb.....
+bb...d..........d..bb...
+k.....d..........d...bb.
+.......k..........k....k
+........................
+........................
+""", """
+..bbd........dbb........
+..bb.d.......d.bb.......
+..b...d......d..bb......
+.bb....d.....d...b......
+.k.....k.....k...bk.....
+........................
+........................
+""", """
+...bbd......dbb.........
+....bbd....dbb..........
+.....bbd..dbb...........
+......kd..dk............
+........................
+........................
+........................
+""", """
+..bbd........dbb........
+.bb..d......d..bb.......
+.b...d.....d....b.......
+.bb...d....d....bb......
+..k...k....k.....k......
+........................
+........................
+""")
+DEER_BOB = (0, -1, -2, -1)      # a frame's reindeer: this many rows down
+SANTA_INK = {".": 0, "R": 3, "G": 7, "W": 1, "s": 2, "k": 120, "g": 6, "b": 4, "d": 5, "a": 2, "w": 1}
 
 
-def sprite(art):
-    rows = art.split()
-    assert len(rows) == 21 and all(len(r) == 24 for r in rows), "a sprite is 24 x 21"
-    return bytes(int(r[k:k + 8].replace(".", "0").replace("#", "1"), 2) for r in rows for k in (0, 8, 16)) + b"\0"
+def santa_pictures():
+    """the pictures as rows of palette indices: two sleighs, four reindeer,
+    and the four again with a red nose (the one in front)"""
+    def rows(art, width, nose):
+        out = [[(nose if ch == "r" else SANTA_INK[ch]) for ch in row] for row in art.split()]
+        assert len(out) == SANTA_ROWS and all(len(r) == width for r in out), "a picture is 21 rows"
+        return out
+    sleighs = [rows(SLEIGH.format(a=arm[0], b=arm[1], c=arm[2]), 32, 0) for arm in SLEIGH_ARM]
+    deer = [rows(DEER_BODY + legs, 24, SANTA_INK["b"]) for legs in DEER_LEGS]
+    lead = [rows(DEER_BODY + legs, 24, RED[0] + 14) for legs in DEER_LEGS]     # (the palette's red: it glows)
+    return sleighs, deer, lead
+
+
+def by_columns(pic):
+    return bytes(pic[r][c] for c in range(len(pic[0])) for r in range(SANTA_ROWS))
+
+
+# ---------------------------------------------------------------- the tune
+# "Jingle Bells" (J. L. Pierpont, 1857): the chorus, then the verse, 32
+# bars of eight steps (a step is an eighth note). Three voices of a SID:
+# the melody, a bass on the beats (a bar's chord: its root and its fifth
+# in turn), and a tick of noise on every beat for the sleigh's bells.
+TUNE_STEP = 37                  # a step in units of time (4 ms): 148 ms
+TUNE_GATE = 29                  # the melody's note is let go this far into its step, if another follows
+CHORUS = """E5:2 E5:2 E5:4 | E5:2 E5:2 E5:4 | E5:2 G5:2 C5:3 D5:1 | E5:8 |
+            F5:2 F5:2 F5:3 F5:1 | F5:2 E5:2 E5:2 E5:1 E5:1 | E5:2 D5:2 D5:2 E5:2 | D5:4 G5:4 |
+            E5:2 E5:2 E5:4 | E5:2 E5:2 E5:4 | E5:2 G5:2 C5:3 D5:1 | E5:8 |
+            F5:2 F5:2 F5:3 F5:1 | F5:2 E5:2 E5:2 E5:1 E5:1 | G5:2 G5:2 F5:2 D5:2 | C5:8"""
+VERSE = """G4:2 E5:2 D5:2 C5:2 | G4:6 G4:1 G4:1 | G4:2 E5:2 D5:2 C5:2 | A4:8 |
+           A4:2 F5:2 E5:2 D5:2 | B4:8 | G5:2 G5:2 F5:2 D5:2 | E5:8 |
+           G4:2 E5:2 D5:2 C5:2 | G4:8 | G4:2 E5:2 D5:2 C5:2 | A4:6 A4:2 |
+           A4:2 F5:2 E5:2 D5:2 | G5:2 G5:2 G5:2 G5:2 | A5:2 G5:2 F5:2 D5:2 | C5:4 G5:4"""
+CHORDS = "C C C C F C D G C C C C F C G C" + " " + "C C C F F G G C C C C F F C G C"
+BASS = {"C": ("C3", "G3"), "F": ("F3", "C4"), "G": ("G3", "D3"), "D": ("D3", "A3")}
+SID_CLOCK = {"PAL": 985248.0, "NTSC": 1022727.0}
+
+
+def midi(name):
+    return 12 * (int(name[-1]) + 1) + {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[name[0]]
+
+
+def tune():
+    """per step the melody's and the bass's note (0: the one before goes on),
+    as numbers from 1 into the table of notes; and that table (MIDI numbers)"""
+    lead, bass = [], []
+    for bar in (CHORUS + " | " + VERSE).split("|"):
+        steps = []
+        for note in bar.split():
+            name, length = note.split(":")
+            steps += [midi(name)] + [0] * (int(length) - 1)
+        assert len(steps) == 8, f"a bar is eight steps: {bar}"
+        lead += steps
+    for chord in CHORDS.split():
+        root, fifth = (midi(n) for n in BASS[chord])
+        bass += [root, 0, fifth, 0, root, 0, fifth, 0]
+    assert len(lead) == len(bass) == 256
+    notes = sorted(set(lead + bass) - {0})
+    return [notes.index(n) + 1 if n else 0 for n in lead], [notes.index(n) + 1 if n else 0 for n in bass], notes
+
+
+def tune_bytes():
+    """for the program: the melody's 256 steps, the bass's, then the notes'
+    frequencies as the SID wants them, low bytes and high bytes, for PAL's
+    clock and for NTSC's (entry 0 of each is not a note)"""
+    lead, bass, notes = tune()
+    out = bytes(lead) + bytes(bass)
+    for mode in ("PAL", "NTSC"):
+        reg = [0] + [round(440.0 * 2 ** ((n - 69) / 12) * 16777216 / SID_CLOCK[mode]) for n in notes]
+        out += bytes(v & 255 for v in reg) + bytes(v >> 8 for v in reg)
+    return out, len(notes) + 1
+
+
+def tune_wav(path, loops=1):
+    """the tune as a sound file, to listen to on the host: a square wave, a
+    triangle and ticks of noise, roughly what the SID is told to play"""
+    import random as rnd
+    import wave
+    rate, step = 22050, TUNE_STEP * 4096 / SID_CLOCK["NTSC"]
+    lead, bass, notes = tune()
+    hz = lambda k: 440.0 * 2 ** ((notes[k - 1] - 69) / 12)
+    n = int(256 * step * rate)
+    out = [0.0] * n
+    for voice, score in (("lead", lead), ("bass", bass)):
+        k = 0
+        while k < 256:
+            if not score[k]:
+                k += 1
+                continue
+            length = 1
+            while k + length < 256 and not score[k + length]:
+                length += 1
+            f, t0 = hz(score[k]), int(k * step * rate)
+            held = (length - 1 + TUNE_GATE / TUNE_STEP) * step if voice == "lead" else length * step
+            for i in range(int((held + 0.25) * rate)):
+                t = i / rate
+                env = (0.35 + 0.65 * math.exp(-t / 0.25)) * (1 if t < held else math.exp(-(t - held) / 0.06))
+                ph = (f * t) % 1
+                w = (1 if ph < 0.5 else -1) * 0.22 if voice == "lead" else (4 * abs(ph - 0.5) - 1) * 0.30
+                if t0 + i < n:
+                    out[t0 + i] += w * env
+            k += length
+    noise = rnd.Random(1)
+    for k in range(0, 256, 2):
+        t0 = int(k * step * rate)
+        for i in range(int(0.03 * rate)):
+            out[t0 + i] += noise.uniform(-1, 1) * 0.12 * math.exp(-i / rate / 0.008)
+    with wave.open(path, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        f.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, v)) * 30000)) for v in out) * loops)
 
 
 # ---------------------------------------------------------------- the baubles' pictures
@@ -886,6 +1034,16 @@ def preview(path, t, meshes, snow, img):
     tilt = math.radians(TILT0 + SWAY * math.sin(2 * math.pi * turns(RATE_SWAY)))
     rx, pvr = rot_x(tilt), mmul(pv_matrix(par), rot_x(tilt))
     fb = [row[:] for row in img]
+    f = (turns(RATE_SANTA) + 0.5) % 1 - 0.5         # Santa, behind everything that moves
+    sx, sy = int(SANTA_X0 + SANTA_SPAN * (f + 0.5)), int(SANTA_Y + SANTA_BOB * math.sin(2 * math.pi * 3 * f))
+    sleighs, deer, lead = santa_pictures()
+    step = (t >> 4) & 3
+    for pic, dx, dy in ((sleighs[(t >> 5) & 1], 0, 0), (deer[step], 31, DEER_BOB[step]),
+                        (lead[(step + 2) & 3], 52, DEER_BOB[(step + 2) & 3])):
+        for r, row in enumerate(pic):
+            for c, ink in enumerate(row):
+                if ink and 0 <= sx + dx + c < 320 and 0 <= sy + dy + r < 200:
+                    fb[sy + dy + r][sx + dx + c] = ink
 
     def flakes(far):
         for layer in range(2):
@@ -946,14 +1104,6 @@ def preview(path, t, meshes, snow, img):
                 if 0 <= x < 320 and 0 <= y < 200:
                     fb[y][x] = col
     flakes(False)
-    f = (turns(RATE_SANTA) + 0.5) % 1 - 0.5
-    sx, sy = SANTA_X0 + SANTA_SPAN * (f + 0.5), SANTA_Y + SANTA_BOB * math.sin(2 * math.pi * 3 * f)
-    for art, dx, dy, col in ((SLEIGH, 0, 0, 3), (REINDEER, 24, -2, 2), (REINDEER, 46, 1, 2)):
-        for r, row in enumerate(art.split()):
-            for c, ch in enumerate(row):
-                x, y = int(sx) + dx + c, int(sy) + dy + r
-                if ch == "#" and 0 <= x < 320 and 0 <= y < 200:
-                    fb[y][x] = col
     pal = palette((t >> 3) & (ASTEPS - 1))
     rgb = bytearray()
     for y in range(200):
@@ -967,6 +1117,8 @@ def preview(path, t, meshes, snow, img):
 def main():
     args = sys.argv[1:]
     times = []
+    wav = "--tune" in args
+    args = [a for a in args if a != "--tune"]
     if "--preview" in args:
         k = args.index("--preview")
         times, args = [int(a) for a in args[k + 1:]], args[:k]
@@ -1015,6 +1167,12 @@ def main():
     tab += bytes(SNOW[0] + min(7, int((1 - d / 256) * 9)) for d in range(256))
     spr_tables, spr_data, spr_size = baubles(ANIM_LEN)
     tab += spr_size + spr_tables
+    sleighs, deer, lead = santa_pictures()          # Santa's pictures: behind the baubles' in bank 5
+    santa_at = {}
+    for name, pics in (("SLEIGH_AT", sleighs), ("DEER_AT", deer), ("LEAD_AT", lead)):
+        santa_at[name] = ANIM_LEN + len(spr_data)
+        spr_data += b"".join(by_columns(pic) for pic in pics)
+    assert ANIM_LEN + len(spr_data) <= 0x10000, "bank 5 is full"
 
     # where the tree stands, for its shadow in the picture
     c = mxv(mmul(pv_matrix(1.0), rot_x(math.radians(TILT0))), (0, GROUND_Y, 0))
@@ -1028,16 +1186,18 @@ def main():
         "C_SWIRL0": RATE_SWIRL[0] / 65536, "C_SWIRL1": RATE_SWIRL[1] / 65536,
         "C_FALL0": RATE_FALL[0] / 65536, "C_FALL1": RATE_FALL[1] / 65536,
         "C_HALF": 0.5, "C_SNOW_H": SNOW_H,
-        # Santa: the sprites' x (24 is the screen's left edge) and y (50 its top)
+        # Santa: the sleigh's place on the screen
         "C_RATE_SANTA": RATE_SANTA / 65536, "C_SANTA_SPAN": float(SANTA_SPAN),
-        "C_SANTA_X0": SANTA_X0 + SANTA_SPAN / 2 + 24.0, "C_THREE": 3.0,
-        "C_SANTA_BOB": float(SANTA_BOB), "C_SANTA_Y": SANTA_Y + 50.0,
+        "C_SANTA_X0": SANTA_X0 + SANTA_SPAN / 2, "C_THREE": 3.0,
+        "C_SANTA_BOB": float(SANTA_BOB), "C_SANTA_Y": float(SANTA_Y),
     }
     inc = [f"; xmas.inc - written by xmas.py", f"NV0 = {nv[0]}", f"NF0 = {nf[0]}", f"NV1 = {nv[1]}", f"NF1 = {nf[1]}",
            f"NTRI = {sum(nf)}", f"NS = {NS}", f"NREC = {nrec}", f"RSIZE = {RSIZE}", f"VFMT = ${VFMT:02X}",
            f"VPOSEXP = {VPOSEXP}", f"PROGLEN = {len(prog)}", f"BLOB_AT = ${BLOB_AT:04X}", f"BLOBLEN = {len(blob)}",
            f"SNOWREC = {(nv[0] + nf[0] + nv[1] + nf[1]) * RSIZE}", f"ANIM0 = {ANIM0}", f"ASTEPS = {ASTEPS}",
-           f"SNOW_SPLIT = 128", f"SNOW_BIG = 90", f"BAUBLE_COLS = {BAUBLE_COLS}", f"BAUBLE_TABLEN = {len(spr_tables) // 2}"]
+           f"SNOW_SPLIT = 128", f"SNOW_BIG = 90", f"BAUBLE_COLS = {BAUBLE_COLS}", f"BAUBLE_TABLEN = {len(spr_tables) // 2}",
+           f"SANTA_ROWS = {SANTA_ROWS}"] + [f"{k} = ${v:04X}" for k, v in santa_at.items()]
+    inc += [f"TUNE_STEP = {TUNE_STEP}", f"TUNE_GATE = {TUNE_GATE}", f"TUNE_NOTES = {tune_bytes()[1]}"]
     inc += [f"{k} = {v}" for k, v in at.items()] + [f"{k} = ${v:04X}" for k, v in lists.items()]
     for name in ("VXL", "VXH", "VY", "FCOL", "FKEY", "FVIS", "FDEP", "NEXTL", "NEXTH", "HEADL", "HEADH"):
         inc.append(f"{name} = ${globals()[name]:04X}")
@@ -1052,7 +1212,10 @@ def main():
     write(out, "xmas_pv.bin", b"".join(struct.pack("<16f", *pv_matrix(PARS[m])) for m in ("PAL", "NTSC")))
     write(out, "xmas_pal.bin", pal_bytes(palette(0)))
     write(out, "xmas_tab.bin", tab)
-    write(out, "xmas_spr.bin", sprite(SLEIGH) + sprite(REINDEER))
+    tune_data, tune_notes = tune_bytes()
+    write(out, "xmas_tune.bin", tune_data)
+    if wav:
+        tune_wav(os.path.join(out, "tune.wav"))
     write(out, "xmas.pic", b"\0\0" + fb_bytes(img))
     anim = b"XMASPAL1" + bytes(8) + b"".join(pal_bytes(palette(s), ANIM0, 128) for s in range(ASTEPS))
     assert len(anim) == ANIM_LEN

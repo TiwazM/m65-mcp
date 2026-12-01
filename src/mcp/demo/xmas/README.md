@@ -4,7 +4,8 @@
 
 A fir tree with baubles and gifts turns in front of a winter night, a star
 spins on its top, 1,024 snowflakes fall around it, behind it and in front
-of it, the aurora and the lettering shimmer, and every 26 seconds Santa
+of it, the aurora and the lettering shimmer, "Jingle Bells" plays, and
+every 26 seconds Santa
 comes by. 320 x 200 in 256 colours, a new frame every refresh: 50 a second
 in PAL, 60 in NTSC.
 
@@ -15,8 +16,8 @@ the MEGA65, and leans on them every frame:
   programs a frame. The demo has no sine table; the MCP works out every
   sine and cosine too.
 - **The 512 KB core's extended memory** (`$60000-$7FFFF`) holds both frame
-  buffers and Santa's sprites. Every pixel on the screen is shown from it,
-  the DMA fills and copies into it, and the CPU writes the snow into it.
+  buffers. Every pixel on the screen is shown from it, the DMA fills and
+  copies into it, and the CPU writes the snow into it.
 
 **Where it stands (2026-12-01):** it runs in Xemu (the `mcp` branch with
 `-ram512`), from its disk, in PAL and in NTSC, and on a MEGA65 R6 (the
@@ -25,8 +26,7 @@ the MEGA65, and leans on them every frame:
 15.3 ms (frame 64: 15.17 ms, Xemu's 15.14), no complaint from the MCP,
 and the picture on HDMI as it should be. So the 512 KB core's VIC-IV does
 show full-colour characters out of the extended memory. Not tried on the
-machine: PAL, and Santa's sprites were not on the screen when the picture
-was looked at. Later that day it ran there from the core in a flash slot
+machine: PAL. Later that day it ran there from the core in a flash slot
 as well, before and after the other three demos, at the same rate, and
 ESC left it each time.
 
@@ -93,9 +93,8 @@ turns in 65,536 units of time, so nothing jumps when the time wraps.
 | `$09600-$0B8FF` | tables: the vertices' pixels, the faces' results and bucket lists, the flakes |
 | `$0C000`, `$0C800` | two screen RAMs |
 | `$40000` | the picture behind, 64,000 bytes in a frame buffer's order (`XMAS.PIC`) |
-| `$50000` | the palette's animation, 128 steps of 128 colours, then the baubles' pictures (`XMAS.PAL`) |
+| `$50000` | the palette's animation, 128 steps of 128 colours, then the baubles' pictures and Santa's (`XMAS.PAL`) |
 | `$60000`, `$70000` | **the two frame buffers** |
-| `$7FA00` | **Santa's sprites**, in the bytes behind the second frame buffer |
 
 The faces are drawn far to near, but distance alone gets a fir tree
 wrong: a lower tier's long faces are nearer to the eye than the skirt of
@@ -105,6 +104,26 @@ place in the order is its distance plus a number for its part of the
 tree: the trunk and the gifts first, then each tier after the one below,
 the star last. The face program adds it; it is a byte of the face's
 record.
+
+Santa is pictures too, drawn into the frame: a sleigh (an arm up, an arm
+down) and a reindeer in the four frames of a gallop, in a few colours of
+their own, each copied a column at a time with the DMA leaving out the
+bytes that are 0. He is drawn first, before the snow and the tree, so he
+passes behind the tree. (He was three sprites at first, which the VIC-IV
+puts in front of everything; Tiwaz asked for him behind the tree and
+moving his legs.) Where he is, the MCP says: a fraction of the time for x,
+a sine for the height.
+
+The tune is "Jingle Bells" (1857), the chorus and the verse, on three
+voices of the SIDs: the melody, a bass on the beats, and a tick of noise
+for the sleigh's bells. The demo has no interrupts, so the player is
+looked at once a frame and plays a step whenever the CIA's clock says a
+step's time has gone (148 ms): the tune keeps its speed whatever the
+frame rate, and a note is at most a frame late. `xmas.py out --tune`
+writes `out/tune.wav`, roughly what the SIDs are told to play, to listen
+to without a MEGA65. The player keeps to the score, in Xemu and on a
+MEGA65 (every one of the 256 steps: the right notes at the right time),
+and on the MEGA65 it has been listened to and found good.
 
 The baubles are not triangles. The light does not turn with the tree, so a
 lit ball looks the same from every side: each bauble is one vertex and one
@@ -162,7 +181,7 @@ the ones the demos change are put back now).
 
 | | |
 |---|---|
-| `xmas.py` | the models, the six programs, the palette and its animation, the picture, the baubles' pictures, Santa's sprites: everything `xmas.asm` includes, and `out/preview_<T>.png` on request (the frame as the host draws it) |
+| `xmas.py` | the models, the six programs, the palette and its animation, the picture, the baubles' pictures, Santa's, the tune: everything `xmas.asm` includes, and `out/preview_<T>.png` on request (the frame as the host draws it) |
 | `xmas.asm` | the demo |
 | `autoboot.bas` | the disk's loader: the picture and the palette into banks 4 and 5, then the demo |
 | `run.py` | builds, and runs it in Xemu |

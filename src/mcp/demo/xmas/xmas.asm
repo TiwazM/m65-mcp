@@ -31,9 +31,11 @@
 ;   the flakes in front of the tree
 ;   at the bottom border the screen RAM is swapped and the DMA writes the
 ;     next step of the palette
-; And every 26 s Santa comes by: three sprites (their data in the last
-; bytes of the extended memory, behind the second frame buffer), where the
-; MCP says they are.
+; And every 26 s Santa comes by, where the MCP says he is: a sleigh and two
+; galloping reindeer, pictures copied into the frame before the tree is
+; drawn, so he passes behind it.
+; And a tune: "Jingle Bells" on three voices of the SIDs (both sides the
+; same), a step of it whenever the time has come, looked at once a frame.
 ; ESC or RUN/STOP leaves it, for BASIC 65.
 ;   $0340        $A5 while it holds a frame (stepping: below); write 0 to go on
 ;   $0341-$0344  CIA 2 timer A, timer B at the last frame's end (counting
@@ -51,6 +53,8 @@
 ;   $0370        written nonzero: stepping. The time is $0371-$0372, not
 ;                the clock's, and every frame is held ($0340)
 ;   $0373        the frame buffer on the screen: its bank (6 or 7)
+;   $0374        the tune's step (0-255), $0375 the melody's note, $0376
+;                the bass's (numbers into the table of notes)
 
 !cpu m65
 !source "mcp.inc"
@@ -61,7 +65,6 @@ FB0     = $60000            ; the frame buffers: the extended memory
 FB1     = $70000
 BG      = $40000            ; the picture, 64,000 bytes in a frame buffer's order
 ANIM    = $50000            ; "XMASPAL1", then from +16 the palette's animation
-SPRITES = $7fa00            ; the sleigh, a reindeer: 64 bytes each, behind FB1
 SCR0    = $c000
 SCR1    = $c800
 STATS   = $0340
@@ -71,6 +74,9 @@ LAST    = $036e
 STEP    = $0370
 STEPN   = $0371
 SHOWN   = $0373
+TUNEPOS = $0374
+SID_R   = $d400             ; a SID on the right, one on the left
+SID_L   = $d440
 CHROUT  = $ffd2
 
 ctrl    = $02               ; (4) the MCP's control page
@@ -106,7 +112,15 @@ sy0     = $49               ;   the picture's top row,
 size    = $4a               ;   which size
 fs      = $4b               ; (2) the clock at the frame's start
 fdep    = $51               ; the face's distance
-santa_x = $4d               ; (2) the sleigh's sprite: its x (signed),
+px      = $52               ; (2) a picture's column on the screen (signed),
+py      = $54               ;   its top row,
+pw      = $55               ;   its columns to go
+step    = $56               ; the reindeer's frame (0-3)
+mus_t   = $57               ; (2) the tune: the time it was last looked at,
+mus_acc = $59               ;   the time into its step,
+mus_pos = $5a               ;   the step to come,
+mus_on  = $5b               ;   the melody's note held
+santa_x = $4d               ; (2) the sleigh on the screen: its x (signed),
 santa_y = $4f               ;   its y
 
 !macro wide .op, .ds, .t {          ; a wide form: .op d, s, t
@@ -389,25 +403,6 @@ go:
         sta $dd0e
         lda #1
         sta back                    ; the first frame into FB1
-        +dma dma_sprites            ; Santa: the sprites' data into the extended memory,
-        lda #<sprptr                ;   16-bit sprite pointers, in a table here
-        sta $d06c
-        lda #>sprptr
-        sta $d06d
-        lda #$80
-        sta $d06e
-        lda #0
-        sta $d015
-        sta $d010
-        sta $d017
-        sta $d01b                   ;   in front of the picture
-        sta $d01c
-        sta $d01d
-        lda #3
-        sta $d027                   ;   the sleigh's colour, the reindeer's
-        lda #2
-        sta $d028
-        sta $d029
 
         +mcp_ptr ctrl, MCP_CTRLPAGE
         +mcp_ptr fp, MCP_FREGS
@@ -418,6 +413,11 @@ go:
         +mcp_ptr ptr, FB0
         bit $d06f                   ; the projection: PAL's pixels or NTSC's
         bpl +
+        ldx #2 * TUNE_NOTES - 1     ;   (and the notes for NTSC's clock)
+-       lda note_lo + 2 * TUNE_NOTES,x
+        sta note_lo,x
+        dex
+        bpl -
         lda #<(pv + 64)
         sta dma_pv_src
         lda #>(pv + 64)
@@ -447,9 +447,13 @@ go:
         sta [vpage],z
         +wait
 
+        jsr get_time
+        jsr tune_start
+
 ; ---------------------------------------------------------------- a frame
 frame_loop:
         jsr get_time
+        jsr tune
         jsr read_clock
         stx fs
         sty fs+1
@@ -528,8 +532,10 @@ frame_loop:
         +dma DMA_SNOW1
         ldx #12
         jsr timestamp
-        ; the tree, and meanwhile the flakes behind it
+        ; the tree, and meanwhile Santa (behind everything else) and the
+        ; flakes behind the tree
         +mesh c_rate_tree, 0, 0, c_prun_v0, c_prun_f0
+        jsr draw_santa
         +flakes SNOWTAB0, 0, 256, 1
         +flakes SNOWTAB0, 1, NS - 256, 1
         +flakes SNOWTAB1, 0, 256, 1
@@ -719,7 +725,6 @@ knext:
         adc #0
         sta pal_g+1
         +dma dma_pal
-        jsr santa
 
         lda $dd04                   ; the clock at the frame's end, the count
         sta STATS+1
@@ -758,7 +763,128 @@ knext:
 
 ; ------------------------------------------------------------ subroutines
 
-leave:  +show_leave
+leave:  lda #0                      ; (quiet first)
+        sta SID_R + $18
+        sta SID_L + $18
+        +show_leave
+
+; The tune. tune_start: the SIDs' voices set up (1 the melody, a pulse; 2
+; the bass, a triangle; 3 noise, a tick), the tune at its first step.
+tune_start:
+        ldx #0
+-       ldy sid_set,x
+        lda sid_set+1,x
+        sta SID_R,y
+        sta SID_L,y
+        inx
+        inx
+        cpx #sid_set_end - sid_set
+        bne -
+        lda t32
+        sta mus_t
+        lda t32+1
+        sta mus_t+1
+        lda #0
+        sta mus_pos
+        sta mus_on
+        lda #TUNE_STEP              ; (the first step at once)
+        sta mus_acc
+        rts
+sid_set: !byte $18, $00             ; quiet while it is set up
+        !byte $02, $00, $03, $08    ; voice 1: a square wave,
+        !byte $05, $09, $06, $86    ;   struck, held, let go in a fifth of a second
+        !byte $0c, $07, $0d, $a7    ; voice 2: a soft start, held
+        !byte $0e, $00, $0f, $e0    ; voice 3: noise, high,
+        !byte $13, $01, $14, $01    ;   gone at once
+        !byte $04, $00, $0b, $00, $12, $00
+        !byte $17, $00, $18, $0f    ; no filter, full volume
+sid_set_end:
+
+; tune: once a frame. The time gone since the last look goes onto the time
+; into the step; a step's length of it, and the next step is played. (A
+; note is begun by its gate going from 0 to 1, and the SID looks a million
+; times a second: off and on in one go it would not see. So the melody's
+; note is let go late in its step if another follows, and the bass and the
+; tick, which begin on the beat, are let go on the step between.)
+tune:
+        sec
+        lda t32
+        sbc mus_t
+        tax
+        lda t32+1
+        sbc mus_t+1
+        beq +
+-       ldx #0                      ; (the time jumped: stepping, or a long stop)
++       cpx #64
+        bcs -
+        lda t32
+        sta mus_t
+        lda t32+1
+        sta mus_t+1
+        txa
+        clc
+        adc mus_acc
+        sta mus_acc
+        cmp #TUNE_GATE
+        bcc ++
+        lda mus_on
+        beq +
+        ldx mus_pos
+        lda tune_lead,x
+        beq +
+        lda #$40
+        sta SID_R + $04
+        sta SID_L + $04
+        lda #0
+        sta mus_on
++       lda mus_acc
+        cmp #TUNE_STEP
+        bcs +
+++      rts
++       sbc #TUNE_STEP
+        sta mus_acc
+        ldx mus_pos
+        stx TUNEPOS
+        inc mus_pos
+        ldy tune_lead,x             ; the melody: a note begins here?
+        beq +
+        sty TUNEPOS + 1
+        lda note_lo,y
+        sta SID_R
+        sta SID_L
+        lda note_hi,y
+        sta SID_R + $01
+        sta SID_L + $01
+        lda #$41
+        sta SID_R + $04
+        sta SID_L + $04
+        sta mus_on
++       txa
+        lsr
+        bcc +
+        lda #$10                    ; between the beats: the bass and the tick let go
+        sta SID_R + $0b
+        sta SID_L + $0b
+        lda #$80
+        sta SID_R + $12
+        sta SID_L + $12
+        rts
++       ldy tune_bass,x             ; on the beat: the bass's note, a tick
+        beq +
+        sty TUNEPOS + 2
+        lda note_lo,y
+        sta SID_R + $07
+        sta SID_L + $07
+        lda note_hi,y
+        sta SID_R + $08
+        sta SID_L + $08
+        lda #$11
+        sta SID_R + $0b
+        sta SID_L + $0b
++       lda #$81
+        sta SID_R + $12
+        sta SID_L + $12
+        rts
 
 ; the time into t32: 16 bits, a unit 4,096 ticks of the CIA's clock (the
 ; two timers count down from $FFFFFFFF: bits 12-27 of what is gone).
@@ -808,49 +934,137 @@ get_time:
         sta t32+1
         rts
 
-; Santa's three sprites to where he is: the sleigh at santa_x, santa_y,
-; the reindeer in front of it. A sprite is on while its x is 0-343 (24 is
-; the screen's left edge, 344 its right).
-santa:
-        lda #0
-        sta t0                      ; the sprites that are on
-        sta t0+1                    ; their x's ninth bits
-        ldx #2
--       txa
-        asl
-        tay
-        clc
-        lda santa_x
-        adc santa_dx,x
-        sta $d000,y
+; Santa into the frame: the sleigh at santa_x, santa_y, two reindeer in
+; front of it (the far one with the red nose), each in the frame of its
+; gallop that the time says. Nothing if he is off the screen: left of -84
+; or right of 319.
+draw_santa:
         lda santa_x+1
-        adc #0
-        beq +++                     ; 0-255
+        beq ++                      ; 0-255
         cmp #1
-        bne ++                      ; left of 0, or right of 511: off
-        lda $d000,y
-        cmp #88
-        bcs ++                      ; 344 and more: off
-        lda t0+1
-        ora santa_bit,x
-        sta t0+1
-+++     lda t0
-        ora santa_bit,x
-        sta t0
+        bne +
+        lda santa_x                 ; 256-319
+        cmp #64
+        bcc ++
+-       rts
++       cmp #$ff
+        bne -
+        lda santa_x                 ; -84 to -1
+        cmp #$ac
+        bcc -
+++      lda span_bank
+        sta pic_bank
+        lda t32                     ; the sleigh: an arm up or down, eight times a second
+        lsr
+        lsr
+        lsr
+        lsr
+        tay
+        and #3
+        sta step
+        tya
+        lsr
+        and #1
+        asl
+        tax
+        lda sleigh_at,x
+        sta pic_src
+        lda sleigh_at+1,x
+        sta pic_src+1
+        lda santa_x
+        sta px
+        lda santa_x+1
+        sta px+1
+        lda santa_y
+        sta py
+        lda #32
+        jsr picture
+        ldx step                    ; the near reindeer
         clc
         lda santa_y
-        adc santa_dy,x
-        sta $d001,y
-++      dex
-        bpl -
-        lda t0+1
-        sta $d010
-        lda t0
-        sta $d015
+        adc deer_bob,x
+        sta py
+        txa
+        asl
+        tax
+        lda deer_at,x
+        sta pic_src
+        lda deer_at+1,x
+        sta pic_src+1
+        clc
+        lda santa_x
+        adc #31
+        sta px
+        lda santa_x+1
+        adc #0
+        sta px+1
+        lda #24
+        jsr picture
+        lda step                    ; the far one, half a stride on
+        clc
+        adc #2
+        and #3
+        tax
+        clc
+        lda santa_y
+        adc deer_bob,x
+        sta py
+        txa
+        asl
+        tax
+        lda lead_at,x
+        sta pic_src
+        lda lead_at+1,x
+        sta pic_src+1
+        clc
+        lda santa_x
+        adc #52
+        sta px
+        lda santa_x+1
+        adc #0
+        sta px+1
+        lda #24
+        ; (fall through)
+
+; a picture of A columns and SANTA_ROWS rows at px, py: each column on the
+; screen one DMA copy with a step of 8, the bytes that are 0 left out
+picture:
+        sta pw
+.col    lda px+1
+        beq .low
+        cmp #1
+        bne .next                   ; left of the screen, or far right
+        ldy px
+        cpy #64
+        bcs .next                   ; 320 and more
+        lda XO1L,y
+        ldx XO1H,y
+        bra .have
+.low    ldy px
+        lda XO0L,y
+        ldx XO0H,y
+.have   ldy py                      ; the column's pixel at row 0, and py rows down
+        clc
+        adc MUL8L,y
+        sta pic_dst
+        txa
+        adc MUL8H,y
+        sta pic_dst+1
+        +dma pic_job
+.next   clc
+        lda pic_src
+        adc #SANTA_ROWS
+        sta pic_src
+        bcc +
+        inc pic_src+1
++       inw px
+        dec pw
+        bne .col
         rts
-santa_dx:  !byte 0, 24, 46
-santa_dy:  !byte 0, $fe, 1
-santa_bit: !byte 1, 2, 4
+sleigh_at: !word SLEIGH_AT, SLEIGH_AT + 32 * SANTA_ROWS
+deer_at:   !for .f, 0, 3 { !word DEER_AT + .f * 24 * SANTA_ROWS }
+lead_at:   !for .f, 0, 3 { !word LEAD_AT + .f * 24 * SANTA_ROWS }
+deer_bob:  !byte 0, $ff, $fe, $ff   ; a frame's reindeer: this many rows down
 
 ; F0-F15 read into fbuf
 get_f:
@@ -1267,16 +1481,14 @@ spr_bank: !byte 0
 sprcols:                            ; a size's columns in SPRCOLS
         !for .s, 0, 7 { !word SPRCOLS + .s * BAUBLE_COLS * 2 }
 
-        !align 15, 0                ; (the VIC-IV takes this table's address without its low four bits)
-sprptr: !word SPRITES / 64, SPRITES / 64 + 1, SPRITES / 64 + 1
-dma_sprites:                        ; Santa's sprites into the extended memory
-        !byte $0b, $80, $00, $81, $00, $00
+pic_job:                            ; a column of one of Santa's pictures: a copy, a step of 8,
+        !byte $0b, $80, $00, $81, $00, $85, $08, $86, $00, $07, $00    ;   the bytes that are 0 not written
         !byte $00
-        !word 128
-        !word sprdata
-        !byte 0
-        !word SPRITES & $ffff
-        !byte ^SPRITES
+        !word SANTA_ROWS
+pic_src: !word 0
+        !byte ^ANIM                 ; (bank 5)
+pic_dst: !word 0
+pic_bank: !byte 0
         !byte 0
         !word 0
 
@@ -1408,7 +1620,11 @@ SPRH2   = SPRW + 16                 ;   half its rows
 SPRDATA = SPRW + 24                 ; per colour and size: its pixels' address in bank 5
 SPRCOLS = SPRW + 104                ; per size and column: its first row, its rows
                                     ; (BAUBLE_TABLEN bytes; then the same for NTSC)
-sprdata:  !binary "xmas_spr.bin"    ; Santa's sleigh, a reindeer
+tune_lead = tune_data               ; the tune: the melody's 256 steps (a number into the
+tune_bass = tune_data + 256         ;   notes, 0: the one before goes on), the bass's,
+note_lo   = tune_data + 512         ;   the notes for the SID: low bytes, high bytes
+note_hi   = note_lo + TUNE_NOTES    ;   (PAL's clock; NTSC's behind them)
+tune_data: !binary "xmas_tune.bin"
 tables:   !binary "xmas_tab.bin"
 COLL:   !for .c, 0, 39 { !byte <(.c * 1600) }       ; a column of characters' offset
 COLH:   !for .c, 0, 39 { !byte >(.c * 1600) }
