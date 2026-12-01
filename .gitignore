@@ -186,6 +186,9 @@ src/mcp/demo/snowflake/out/
 # The snow globe's files and disk image (src/mcp/demo/globe/run.py)
 src/mcp/demo/globe/out/
 
+# The room's files and disk image (src/mcp/demo/room/run.py)
+src/mcp/demo/room/out/
+
 # M65-MCP SDK examples (src/mcp/sdk/run.py)
 src/mcp/sdk/out/
 
