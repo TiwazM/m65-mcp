@@ -60,7 +60,15 @@ FOV = 40.0                  # degrees, top to bottom
 TY = 0.03                   # the view's shift in y
 CX, CY = 232, 100           # where the meshes' axis is on the screen
 TILT0, SWAY = -13.0, 3.0    # the camera's tilt in degrees: negative looks down on the tree; it sways by SWAY
-REACH = 1.7                 # the depth buckets: TZ - REACH to TZ + REACH
+REACH = 1.7                 # the meshes are within TZ - REACH to TZ + REACH of the eye
+# The faces are drawn far to near, but distance alone gets a fir tree
+# wrong: a lower tier's long faces are nearer than the skirt of the tier
+# above that hangs over them. So a face's place in the order is its
+# distance plus what its part of the tree is "behind" by: the trunk and
+# the gifts most, each tier less than the one below, the star not at all.
+TIER_STEP = 0.8             # a tier is drawn as if this much nearer than the one below
+BIAS_MAX = 4.1              # the largest (the depth buckets span 2 REACH + this)
+BIAS_UNIT = 50              # a face's record holds it times this, a byte
 NEAR, FAR = TZ - 3.3, TZ + 3.3
 SNOW_R0, SNOW_R1, SNOW_H = 1.0, 3.2, 4.0    # the snow: a ring around the tree, this high
 NS = 512                    # snowflakes in a layer (two layers)
@@ -84,6 +92,7 @@ SANTA_Y, SANTA_BOB = 84, 13         # at this height, up and down by this three 
 VXL, VXH, VY = 0x9600, 0x9700, 0x9800
 FCOL, FKEY, FVIS = 0x9900, 0x9B00, 0x9D00
 NEXTL, NEXTH, HEADL, HEADH = 0x9F00, 0xA100, 0xA300, 0xA400
+FDEP = 0xB900               # per face: its distance (a bauble's size comes from it)
 SNOWTAB = (0xA500, 0xAF00)  # a layer: x low, x high, y, depth, clip codes (two pages each)
 BLOB_AT = 0x3C00            # xmas_dma.bin's address in the program
 
@@ -150,22 +159,25 @@ def png(path, w, h, rgb):
 # ---------------------------------------------------------------- the meshes
 class Mesh:
     def __init__(self):
-        self.v, self.f = [], []
+        self.v, self.f, self.bias = [], [], []
 
     def vert(self, x, y, z):
         q = 1 << VPOSEXP                # (as the record holds it)
         self.v.append((round(x * q) / q, round(y * q) / q, round(z * q) / q))
         return len(self.v) - 1
 
-    def face(self, a, b, c, col, ref):
-        """a triangle in the colours col (base, ramp); ref: a point behind it"""
+    def face(self, a, b, c, col, ref, bias=0.0):
+        """a triangle in the colours col (base, ramp); ref: a point behind it;
+        bias: how far behind its distance it is drawn"""
         self.f.append((a, b, c, col, ref))
+        self.bias.append(bias)
 
-    def bauble(self, x, y, z, kind):
+    def bauble(self, x, y, z, kind, bias=0.0):
         """a ball there, in the colours BAUBLE_SETS[kind]: a vertex, and a face
         of that vertex three times (which is how the drawing knows it)"""
         v = self.vert(x, y, z)
         self.f.append((v, v, v, kind, None))
+        self.bias.append(bias)
 
 
 GROUND_Y = -1.25
@@ -180,12 +192,13 @@ def tree_mesh():
     top = [m.vert(0.11 * math.cos(i * math.pi / 4), -0.80, 0.11 * math.sin(i * math.pi / 4)) for i in range(8)]
     for i in range(8):
         j = (i + 1) % 8
-        m.face(bot[i], bot[j], top[j], BROWN, (0, -1.0, 0))
-        m.face(bot[i], top[j], top[i], BROWN, (0, -1.0, 0))
+        m.face(bot[i], bot[j], top[j], BROWN, (0, -1.0, 0), 5 * TIER_STEP)
+        m.face(bot[i], top[j], top[i], BROWN, (0, -1.0, 0), 5 * TIER_STEP)
     # four tiers: a cone each with a jagged rim of twelve points, the tips
     # hanging a little, and its underside
     tips = []
-    for yb, ya, r, phase in TIERS:
+    for tier, (yb, ya, r, phase) in enumerate(TIERS):
+        behind = (4 - tier) * TIER_STEP
         apex, under = m.vert(0, ya, 0), m.vert(0, yb + 0.13, 0)
         rim = []
         for i in range(12):
@@ -198,12 +211,13 @@ def tree_mesh():
         for i in range(12):
             j = (i + 1) % 12
             pleat = (GREEN[0] + (8 if i % 2 else 0), 24)    # lighter and darker in turn
-            m.face(apex, rim[i], rim[j], pleat, (0, (ya + yb) / 2 - 0.1, 0))
-            m.face(under, rim[j], rim[i], GREEN, (0, ya, 0))
+            m.face(apex, rim[i], rim[j], pleat, (0, (ya + yb) / 2 - 0.1, 0), behind)
+            m.face(under, rim[j], rim[i], GREEN, (0, ya, 0), behind)
     # baubles under the tips of the lower three tiers
     for n, k in enumerate(list(range(12)) + [12, 14, 16]):
         x, y, z = tips[k]
-        m.bauble(0.95 * x, y - BAUBLE_R - 0.03, 0.95 * z, (n * 2 + n // 6) % 5)
+        # (under its tier's tip: drawn just before that tier, after the one below)
+        m.bauble(0.95 * x, y - BAUBLE_R - 0.03, 0.95 * z, (n * 2 + n // 6) % 5, (4 - k // 6) * TIER_STEP + 0.05)
     # three gifts on the ground: boxes with golden lids
     for ang, (w, h, d), yaw, col in [(35, (0.34, 0.26, 0.30), 20, RED), (160, (0.28, 0.36, 0.28), 50, BLUE),
                                      (275, (0.42, 0.20, 0.28), -15, PINK)]:
@@ -216,10 +230,10 @@ def tree_mesh():
         ref = (cx, GROUND_Y + h / 2, cz)
         for i in range(4):
             j = (i + 1) % 4
-            m.face(vs[i], vs[j], vs[4 + j], col, ref)
-            m.face(vs[i], vs[4 + j], vs[4 + i], col, ref)
-        m.face(vs[4], vs[5], vs[6], GOLD, ref)
-        m.face(vs[4], vs[6], vs[7], GOLD, ref)
+            m.face(vs[i], vs[j], vs[4 + j], col, ref, 5 * TIER_STEP)
+            m.face(vs[i], vs[4 + j], vs[4 + i], col, ref, 5 * TIER_STEP)
+        m.face(vs[4], vs[5], vs[6], GOLD, ref, 5 * TIER_STEP)
+        m.face(vs[4], vs[6], vs[7], GOLD, ref, 5 * TIER_STEP)
     return m
 
 
@@ -239,18 +253,19 @@ def star_mesh():
 
 
 def face_data(m):
-    """per face: the centroid, the normal (out of the surface), the colours"""
+    """per face: the centroid, the normal (out of the surface), the colours, the bias"""
     out = []
-    for a, b, c, col, ref in m.f:
+    for (a, b, c, col, ref), bias in zip(m.f, m.bias):
+        assert 0 <= bias <= BIAS_MAX
         if ref is None:                 # a bauble: no normal, and "facing" whatever the angle
-            out.append((m.v[a], (0, 0, 0), col))
+            out.append((m.v[a], (0, 0, 0), col, bias))
             continue
         pa, pb, pc = m.v[a], m.v[b], m.v[c]
         cen = tuple((pa[k] + pb[k] + pc[k]) / 3 for k in range(3))
         n = norm(cross(sub(pb, pa), sub(pc, pa)))
         if dot(n, sub(cen, ref)) < 0:
             n = (-n[0], -n[1], -n[2])
-        out.append((cen, n, col))
+        out.append((cen, n, col, bias))
     return out
 
 
@@ -260,8 +275,9 @@ def records(meshes, snow):
     for m in meshes:
         for p in m.v:
             rec += struct.pack("<hhhh4b4B", round(p[0] * q), round(p[1] * q), round(p[2] * q), 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        for cen, n, col in face_data(m):        # the colour: base, ramp - 1, always facing, -
-            rgba = (col, 0, 255, 0) if isinstance(col, int) else (col[0], col[1] - 1, 0, 0)
+        for cen, n, col, bias in face_data(m):  # the colour: base, ramp - 1, always facing, the bias
+            rgba = (col, 0, 255, round(bias * BIAS_UNIT)) if isinstance(col, int) else (
+                col[0], col[1] - 1, 0, round(bias * BIAS_UNIT))
             rec += struct.pack("<hhhh4b4B", round(cen[0] * q), round(cen[1] * q), round(cen[2] * q), 0,
                                round(n[0] * 127), round(n[1] * 127), round(n[2] * 127), 0, *rgba)
     for p in snow:
@@ -281,7 +297,7 @@ def snow_points():
 
 # ---------------------------------------------------------------- the programs
 FMOVE, FADD, FSUB, FSUBR, FMUL, FCMP, FMAX = 0x00, 0x01, 0x02, 0x03, 0x04, 0x07, 0x09
-FNEG, FRINT, FRECIP, FCONST, PEND, VNEXT, VCLIP, VEND = 0x0C, 0x0D, 0x13, 0x15, 0x19, 0x1A, 0x1C, 0x1E
+FNEG, FRINT, FRECIP, FXCHG, FCONST, PEND, VNEXT, VCLIP, VEND = 0x0C, 0x0D, 0x13, 0x14, 0x15, 0x19, 0x1A, 0x1C, 0x1E
 W_FMUL3, W_VDOT3, W_VDOT4, W_MXV, W_VIN, W_VOUT, W_VOUTC, W_PSKIP = 0x02, 0x15, 0x16, 0x22, 0x25, 0x26, 0x27, 0x28
 
 
@@ -357,7 +373,7 @@ def programs():
 
     # the face program: V0 the centroid C, V1 the normal N, V2 the result
     # (the colour's base in F8, its ramp in F9, in F10 what makes a bauble
-    # face the eye always), V3 the matrix's row 3
+    # face the eye always, in F11 the bias), V3 the matrix's row 3
     at["P_FACE"] = p.n
     p.w(W_VIN, 2, 0, 2)                 # V2 = the colour: base / 256, (ramp - 1) / 256
     p.w(W_VIN, 0, 0, 0)                 # V0 = C, 1
@@ -382,11 +398,15 @@ def programs():
     p.m(FMUL, 4, 64.0)
     p.r(FMUL, 0, 9)                     # into its ramp
     p.r(FMOVE, 9, 7)
+    p.m(FMUL, 11, 256 / BIAS_UNIT)      # the face's bias (the colour's fourth byte)
     p.r(FADD, 8, 0)                     # the palette index / 256
-    p.m(FSUB, 9, TZ - REACH)
+    p.m(FSUB, 9, TZ - REACH)            # its distance, from the nearest there is
     p.r(FADD, 10, 4)                    # facing: > 0
-    p.m(FMUL, 9, 1 / (2 * REACH))       # the bucket / 256
-    p.w(W_VOUTC, 0, 2, 0)               # index, bucket, facing as bytes 0-2 (x 256, 0-255)
+    p.r(FADD, 11, 9)                    # its place in the order: the distance and the bias
+    p.r(FXCHG, 9, 11)
+    p.m(FMUL, 9, 1 / (2 * REACH + BIAS_MAX))    # the bucket / 256,
+    p.m(FMUL, 11, 1 / (2 * REACH))      #   and the distance itself / 256 (a bauble's size)
+    p.w(W_VOUTC, 0, 2, 0)               # index, bucket, facing, distance as bytes 0-3 (x 256, 0-255)
     p.r(VEND, 0)
     p.r(VNEXT, 0)
     p.r(PEND, 0)
@@ -895,16 +915,16 @@ def preview(path, t, meshes, snow, img):
         for p in mesh.v:
             c = mxv(m, p)
             px.append((round(CX + 160 * c[0] / c[3]), round(CY - 100 * c[1] / c[3])))
-        for (a, b, c, _, _), (cen, n, col) in zip(mesh.f, face_data(mesh)):
+        for (a, b, c, _, _), (cen, n, col, bias) in zip(mesh.f, face_data(mesh)):
             if isinstance(col, int):
-                tris.append((mxv(m, cen)[3], px[a], None, None, col))
+                tris.append((mxv(m, cen)[3] + bias, px[a], None, None, col, mxv(m, cen)[3]))
                 continue
             if dot(n, sub(eo, cen)) <= 0:
                 continue
             light = max(dot(n, lo), 0) + KA
             w = mxv(m, cen)[3]
-            tris.append((w, px[a], px[b], px[c], col[0] + round(light * (col[1] - 1))))
-    for w, a, b, c, col in sorted(tris, key=lambda q: -q[0]):
+            tris.append((w + bias, px[a], px[b], px[c], col[0] + round(light * (col[1] - 1)), w))
+    for _, a, b, c, col, w in sorted(tris, key=lambda q: -q[0]):
         if b is None:                   # a bauble's picture
             wd, h, cols = bauble_shape(bauble_size(w), par)
             group = BAUBLE_SETS[col]
@@ -976,7 +996,7 @@ def main():
     runs, e, v0, f0 = [], 0, 0, 0
     for k in range(2):
         runs.append((e, nv[k], [(0, VXL + v0), (1, VXH + v0), (2, VY + v0)]))
-        runs.append((e + nv[k], nf[k], [(0, FCOL + f0), (1, FKEY + f0), (2, FVIS + f0)]))
+        runs.append((e + nv[k], nf[k], [(0, FCOL + f0), (1, FKEY + f0), (2, FVIS + f0), (3, FDEP + f0)]))
         e, v0, f0 = e + nv[k] + nf[k], v0 + nv[k], f0 + nf[k]
     blob = bytearray(range(16))
     lists = {}
@@ -1019,7 +1039,7 @@ def main():
            f"SNOWREC = {(nv[0] + nf[0] + nv[1] + nf[1]) * RSIZE}", f"ANIM0 = {ANIM0}", f"ASTEPS = {ASTEPS}",
            f"SNOW_SPLIT = 128", f"SNOW_BIG = 90", f"BAUBLE_COLS = {BAUBLE_COLS}", f"BAUBLE_TABLEN = {len(spr_tables) // 2}"]
     inc += [f"{k} = {v}" for k, v in at.items()] + [f"{k} = ${v:04X}" for k, v in lists.items()]
-    for name in ("VXL", "VXH", "VY", "FCOL", "FKEY", "FVIS", "NEXTL", "NEXTH", "HEADL", "HEADH"):
+    for name in ("VXL", "VXH", "VY", "FCOL", "FKEY", "FVIS", "FDEP", "NEXTL", "NEXTH", "HEADL", "HEADH"):
         inc.append(f"{name} = ${globals()[name]:04X}")
     inc += [f"SNOWTAB0 = ${SNOWTAB[0]:04X}", f"SNOWTAB1 = ${SNOWTAB[1]:04X}"]
     for k, v in consts.items():

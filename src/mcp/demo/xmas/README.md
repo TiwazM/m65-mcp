@@ -26,7 +26,16 @@ the MEGA65, and leans on them every frame:
 and the picture on HDMI as it should be. So the 512 KB core's VIC-IV does
 show full-colour characters out of the extended memory. Not tried on the
 machine: PAL, and Santa's sprites were not on the screen when the picture
-was looked at.
+was looked at. Later that day it ran there from the core in a flash slot
+as well, before and after the other three demos, at the same rate, and
+ESC left it each time.
+
+That second run found a mistake the first could not: the loop that links
+the faces went through 512 places of its tables although the demo has 177
+faces since the baubles are pictures. What lies behind the 177 is nothing
+on a machine just switched on, and whatever the demo before left there
+otherwise: after the snow globe the tree was drawn with a hundred faces of
+rubbish, at half the frame rate. It now stops at the faces there are.
 
 ## Running it
 
@@ -38,9 +47,9 @@ python3 -I src/mcp/demo/xmas/run.py           # the same, then in Xemu: screensh
 - **On a MEGA65** with the 512 KB core (the pre-release
   [v1-512k](https://github.com/TiwazM/m65-mcp/releases/tag/v1-512k)): copy
   `out/xmas.d81` to the SD card, then `MOUNT "XMAS.D81"` and `BOOT`. The
-  loader takes a few seconds; the demo then runs until a reset. It
-  overwrites what MEMM has in the extended memory: `BOOT` MEMM's disk again
-  afterwards.
+  loader takes a few seconds. ESC or RUN/STOP leaves it for BASIC 65, and `BOOT` starts it again.
+  It overwrites what MEMM has in the extended memory: `BOOT` MEMM's disk
+  again afterwards.
 - **In Xemu:** `xmega65 -ram512 -8 src/mcp/demo/xmas/out/xmas.d81`.
   `run.py` does that without a window, steps the demo to a few moments
   with a screenshot of each (`out/xmas_<T>.png`), then lets it run and
@@ -55,7 +64,7 @@ runners ([`../xemu.py`](../xemu.py)).
 
 ## What the MCP does
 
-Six programs, 134 entries of its program memory ([`xmas.py`](xmas.py) has
+Six programs, 138 entries of its program memory ([`xmas.py`](xmas.py) has
 them):
 
 | Program | A pass | Passes a frame |
@@ -63,7 +72,7 @@ them):
 | `sincos` | the sine and cosine of an angle given in turns: two Taylor series on half the angle, then the double-angle formulas | 9 |
 | `mkrx`, `mkry` | a rotation about x or y from them, as F0-F15 | 7 |
 | vertex | a vertex: its pixel | 123 |
-| face | a triangle: its colour (one light and an ambient term, into a ramp of the palette of its own), its depth bucket, whether it faces the eye. A bauble is a face too | 177 |
+| face | a triangle: its colour (one light and an ambient term, into a ramp of the palette of its own), its place in the drawing order, whether it faces the eye. A bauble is a face too | 177 |
 | snow | a snowflake: it falls and comes in again at the top (`FCMP`, `PSKIP`), then its pixel, its depth and its clip codes | 1,024 |
 
 Around them the CPU only strings commands together: the camera's sway is
@@ -87,6 +96,15 @@ turns in 65,536 units of time, so nothing jumps when the time wraps.
 | `$50000` | the palette's animation, 128 steps of 128 colours, then the baubles' pictures (`XMAS.PAL`) |
 | `$60000`, `$70000` | **the two frame buffers** |
 | `$7FA00` | **Santa's sprites**, in the bytes behind the second frame buffer |
+
+The faces are drawn far to near, but distance alone gets a fir tree
+wrong: a lower tier's long faces are nearer to the eye than the skirt of
+the tier above that hangs over them, and painted over it they make the
+tree one cone (which is how it first looked on a MEGA65). So a face's
+place in the order is its distance plus a number for its part of the
+tree: the trunk and the gifts first, then each tier after the one below,
+the star last. The face program adds it; it is a byte of the face's
+record.
 
 The baubles are not triangles. The light does not turn with the tree, so a
 lit ball looks the same from every side: each bauble is one vertex and one
@@ -121,6 +139,24 @@ refresh.
 
 The MCP is never what the frame waits for: each of its jobs runs while the
 DMA or the CPU does something else.
+
+## Leaving
+
+A demo that has taken the whole machine has no BASIC to return to, and
+Hyppo offers a program no reset to ask for. So on ESC (`show.inc`'s
+`+show_leave`, which all four demos use) the demo waits for the key to be
+let go, puts the VIC-IV's registers it changed back as it found them,
+shows the ROM again and jumps through the ROM's own reset. The memories
+stay as they are. That reset boots the disk in the drive, which would
+start the demo again at once: so the demo first writes the four bytes
+`QUIT` to the end of the extended memory (`$7FFFC`), which a reset keeps,
+and the disk's loader stops when it finds them there.
+
+Two things learnt on the way: RUN/STOP still held down at the ROM's reset
+starts the ROM's monitor instead of BASIC (hence the wait); and writing
+all of `$D040-$D07F` back as read puts a thin line down the screen, as
+some of those registers read back other things than were written (only
+the ones the demos change are put back now).
 
 ## Files
 

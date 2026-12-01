@@ -24,15 +24,17 @@
 ;     its vertices, the face program over its triangles and baubles;
 ;     meanwhile the CPU draws the flakes behind the tree; then the star
 ;     likewise, turning faster
-;   the results scattered; the visible faces linked into depth buckets and
-;     drawn far to near, a column at a time, every column one DMA fill
+;   the results scattered; the visible faces linked into buckets by their
+;     place in the order (their distance, and the tree's tiers one after
+;     the other: xmas.py) and drawn far to near, a column at a time, every
+;     column one DMA fill
 ;   the flakes in front of the tree
 ;   at the bottom border the screen RAM is swapped and the DMA writes the
 ;     next step of the palette
 ; And every 26 s Santa comes by: three sprites (their data in the last
 ; bytes of the extended memory, behind the second frame buffer), where the
 ; MCP says they are.
-; Never returns to BASIC 65.
+; ESC or RUN/STOP leaves it, for BASIC 65.
 ;   $0340        $A5 while it holds a frame (stepping: below); write 0 to go on
 ;   $0341-$0344  CIA 2 timer A, timer B at the last frame's end (counting
 ;                down from $FFFF each since the start)
@@ -103,6 +105,7 @@ cidx    = $48               ;   where in it,
 sy0     = $49               ;   the picture's top row,
 size    = $4a               ;   which size
 fs      = $4b               ; (2) the clock at the frame's start
+fdep    = $51               ; the face's distance
 santa_x = $4d               ; (2) the sleigh's sprite: its x (signed),
 santa_y = $4f               ;   its y
 
@@ -348,6 +351,7 @@ msg:    lda $ffff,x
 +       rts
 
 go:
+        +show_remember
         +show_machine
         lda #0
         sta STATS
@@ -540,7 +544,7 @@ frame_loop:
         jsr timestamp
 
 ; ------------------------------- the visible faces into their buckets
-!macro link .p {
+!macro link .p, .n {                 ; .n faces (1-256) of page .p
         ldx #0
 -       lda FVIS + .p * 256,x
         beq +
@@ -554,15 +558,17 @@ frame_loop:
         lda #.p
         sta HEADH,y
 +       inx
-!if .p = 0 {
+!if .n != 256 {
+        cpx #.n
+}
         bne -
+}
+!if NTRI > 256 {                    ; (only the faces there are: what is behind them in the
+        +link 0, 256                ;   tables is whatever was in memory)
+        +link 1, NTRI - 256
 } else {
-        cpx #<(NTRI - 256)
-        bne -
+        +link 0, NTRI
 }
-}
-        +link 0
-        +link 1
         ldx #24
         jsr timestamp
 
@@ -574,6 +580,8 @@ frame_loop:
         sta vb
         lda TC + .p * 256,x
         sta vc
+        lda FDEP + .p * 256,x
+        sta fdep
         lda FCOL + .p * 256,x
         sta span_val
         lda NEXTL + .p * 256,x
@@ -725,7 +733,13 @@ knext:
         sta STATS+5
         lda frame+1
         sta STATS+6
-        inw frame
+        lda $d610                   ; a key: ESC or RUN/STOP leaves
+        beq +
+        sta $d610
+        +show_is_quit
+        bne +
+        jmp leave
++       inw frame
         lda #0
         sta stamp
         lda frame+1
@@ -743,6 +757,8 @@ knext:
 +       jmp frame_loop
 
 ; ------------------------------------------------------------ subroutines
+
+leave:  +show_leave
 
 ; the time into t32: 16 bits, a unit 4,096 ticks of the CIA's clock (the
 ; two timers count down from $FFFFFFFF: bits 12-27 of what is gone).
@@ -906,10 +922,10 @@ patch_light:
         rts
 
 ; a bauble at vertex va: a picture of a lit ball in the colours span_val
-; (0-4), its size by its depth bucket (key), copied a column at a time
-; (the ball's rows there: one DMA copy with a step of 8)
+; (0-4), its size by its distance (fdep), copied a column at a time (the
+; ball's rows there: one DMA copy with a step of 8)
 bauble:
-        ldy key
+        ldy fdep
         lda SPRSIZE,y
         sta size
         asl
@@ -1385,7 +1401,7 @@ XO0H = tables + 256
 XO1L = tables + 512                 ;   x 256-319
 XO1H = tables + 576
 SNOWCOL = tables + 640              ; a flake's colour by its depth
-SPRSIZE = tables + 896              ; a bauble's size (0-7) by its depth bucket
+SPRSIZE = tables + 896              ; a bauble's size (0-7) by its distance
 SPRW    = tables + 1152             ; per size: its picture's columns,
 SPRW2   = SPRW + 8                  ;   half of them,
 SPRH2   = SPRW + 16                 ;   half its rows

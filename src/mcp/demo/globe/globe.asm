@@ -20,7 +20,7 @@
 ; water, up and down tumble it, fire does both) or the cursor keys and any
 ; other key; left alone for 12 seconds it shakes itself.
 ; Both frame buffers are in the 512 KB core's extended memory, $60000 and
-; $70000. Never returns to BASIC 65.
+; $70000. ESC or RUN/STOP leaves it, for BASIC 65.
 ;   $0341-$0344  CIA 2 timer A, timer B at the last frame's end (counting
 ;                down from $FFFF each since the start)
 ;   $0345-$0346  frames drawn
@@ -193,6 +193,7 @@ go:
         eor $dc04
         ora #1
         sta seed
+        +show_remember
         +show_machine
         lda seed
         sta rnd
@@ -408,10 +409,14 @@ shaken:
         sta SHAKE
         cpx #6
         bcc .kind
-+       ldx $d610                   ; a key
++       ldx $d610                   ; a key: ESC leaves
         beq ++
         stx $d610
-        ldy #4
+        txa
+        +show_is_quit
+        bne .shake
+        jmp leave
+.shake  ldy #4
 -       txa
         cmp keys,y                  ; (up, down, left, right; any other: both)
         beq +
@@ -471,6 +476,8 @@ shaken:
 +       rts
 keys:   !byte 0, $91, $11, $9d, $1d ; cursor up, down, left, right
 kinds:  !byte $21, $22, $24, $28, $31
+
+leave:  +show_leave
 
 ; the CIA's clock (timer A, counting down) into X (low) and Y (high)
 read_clock:

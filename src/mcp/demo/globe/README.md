@@ -41,8 +41,8 @@ On a MEGA65 with the 512 KB core: copy `out/globe.d81` to the SD card,
 - **keys:** the cursor keys likewise, any other key both
 - left alone for 12 seconds it shakes itself
 
-It runs until a reset, and overwrites what MEMM has in the extended
-memory.
+ESC or RUN/STOP leaves it for BASIC 65, and `BOOT` starts it again. It overwrites what
+MEMM has in the extended memory.
 
 ## The physics
 

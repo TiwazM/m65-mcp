@@ -18,7 +18,7 @@
 ; A crystal has its own beta (the vapour around it) and gamma (what ice
 ; gains a step), picked at random: 36 x 8 of them. It is done when an arm
 ; reaches the edge of the picture; a few seconds later the next one starts.
-; A key starts the next one at once. Never returns to BASIC 65.
+; A key starts the next one at once; ESC or RUN/STOP leaves, for BASIC 65.
 ;   $0341-$0344  CIA 2 timer A, timer B at the last step's end (counting
 ;                down from $FFFF each since the start)
 ;   $0345-$0346  this crystal's steps
@@ -171,6 +171,7 @@ go:
         eor $dc08
         ora #1
         sta rnd_seed+1
+        +show_remember
         +show_machine
         lda rnd_seed
         sta rnd
@@ -410,10 +411,13 @@ step:
         and #$2c
         ora STATS+7
         sta STATS+7
-        lda $d610                   ; a key: the next crystal
+        lda $d610                   ; a key: the next crystal; ESC: leave
         beq +
         sta $d610
-        jmp crystal
+        +show_is_quit
+        bne next
+        jmp leave
+next:   jmp crystal
 +       ldz #0                      ; an arm at the picture's edge: done
         lda [tip],z
         bmi done
@@ -445,7 +449,9 @@ done:   lda #1
         bne -
         jmp crystal
 +       sta $d610
-        jmp crystal
+        +show_is_quit
+        bne next
+leave:  +show_leave
 
 ; ------------------------------------------------------------ subroutines
 

@@ -24,7 +24,7 @@
 ; Both frame buffers are in the 512 KB core's extended memory, $60000 and
 ; $70000. Without attic RAM it only traces, frame after frame.
 ; While it plays, the keys 1, 2 and 3 show a frame for 2, 3 or 4 refreshes.
-; Never returns to BASIC 65.
+; ESC or RUN/STOP leaves it, for BASIC 65.
 ;   $0341-$0344  CIA 2 timer A, timer B at the last frame's end (counting
 ;                down from $FFFF each since the start)
 ;   $0345-$0346  frames traced and frames played, together
@@ -150,6 +150,7 @@ msg:    lda $ffff,x
 +       rts
 
 go:
+        +show_remember
         +show_machine
         lda #0
         sta STATS
@@ -258,7 +259,13 @@ trace:
         sta uptr+1
 
 column:
-        lda #0                      ; the results from entry 0
+        lda $d610                   ; a key while it traces: ESC or RUN/STOP leaves
+        beq +
+        sta $d610
+        +show_is_quit
+        bne +
+        jmp leave
++       lda #0                      ; the results from entry 0
         ldz #$0c
         sta [vpage],z
         inz
@@ -437,10 +444,13 @@ play:
         dey
         bne -
         jsr counted
-        lda $d610                   ; a key: 1, 2 or 3
+        lda $d610                   ; a key: ESC leaves; 1, 2 or 3
         beq ++
         sta $d610
-        sec
+        +show_is_quit
+        bne +
+        jmp leave
++       sec
         sbc #'1'
         cmp #3
         bcs ++
@@ -454,6 +464,8 @@ play:
 +       jmp play
 
 ; ------------------------------------------------------------ subroutines
+
+leave:  +show_leave
 
 ; a frame more: the count, the clock, the MCP's complaints
 counted:

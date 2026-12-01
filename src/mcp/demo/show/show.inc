@@ -33,6 +33,112 @@
         tab                 ; base page at $0000
 }
 
+; For a program that can be left: +show_remember before +show_machine keeps
+; what +show_leave puts back ($D031 and those of the VIC-IV's registers
+; $D040-$D07F that these programs change).
+!macro show_remember {
+        lda #$47
+        sta $d02f
+        lda #$53
+        sta $d02f           ; (the VIC-IV's registers, should they not be in view)
+        lda $d030
+        sta show_kept
+        lda $d031
+        sta show_kept+1
+        ldx #$3f
+-       lda $d040,x
+        sta show_kept+2,x
+        dex
+        bpl -
+}
+
+; A a key from $D610: the Z flag set if it is one that leaves (ESC, RUN/STOP)
+!macro show_is_quit {
+        cmp #$1b
+        beq +
+        cmp #$03
++
+}
+
+; Back to BASIC 65: the video as +show_remember found it, then the ROM's
+; own reset (the machine's memories stay as they are, the 512 KB core's
+; extended memory too). The disk in the drive is booted again by that
+; reset, so the four bytes "QUIT" go to the end of the extended memory
+; ($7FFFC) for the disk's loader to find: it then stops instead of
+; starting the program again.
+!macro show_leave {
+        sei
+        ; first the key that asked for it let go: RUN/STOP still down at the
+        ; ROM's reset would start its monitor. Half a second, then for as
+        ; long as the keyboard's matrix shows a key (five seconds at most)
+        ldy #25
+.w0     lda $d012
+        cmp #251
+        bne .w0
+.w1     lda $d012
+        cmp #251
+        beq .w1
+        dey
+        bne .w0
+.w2     ldx #8
+.w3     stx $d614           ; (a column of the matrix; $D613: its rows, 0 a key down)
+        lda $d613
+        cmp #$ff
+        bne .w4
+        dex
+        bpl .w3
+        bra .up
+.w4     lda $d012
+        cmp #251
+        bne .w4
+.w5     lda $d012
+        cmp #251
+        beq .w5
+        dey
+        bne .w2
+.up     lda #0
+        sta $d015           ; no sprites
+        ldy #show_put_end - show_put - 1
+-       ldx show_put,y      ; the VIC-IV's registers these programs change, as they were. (Not
+        lda show_kept+2,x   ;   all of $D040-$D07F: some read back other things than were
+        sta $d040,x         ;   written, and writing those put a line on the screen)
+        dey
+        bpl -
+        lda show_kept+1
+        sta $d031
+        lda #$fc
+        sta show_p
+        lda #$ff
+        sta show_p+1
+        lda #$07
+        sta show_p+2
+        lda #$00
+        sta show_p+3
+        ldx #3
+        ldz #3
+-       lda show_quit,x
+        sta [show_p],z
+        dex
+        dez
+        bpl -
+        lda #0
+        sta $d030           ; as after a reset: no C65 ROM mapped by the VIC-III, the palette ROM's colours
+        lda #$2f
+        sta $00
+        lda #$37
+        sta $01             ; the KERNAL at $E000
+        lda #0
+        tax
+        tay
+        taz
+        map
+        eom
+        tab
+        ldx #$ff
+        txs
+        jmp ($fffc)
+}
+
 ; a DMA job (an enhanced F018B list at .list, in bank 0); the CPU waits for it
 !macro dma .list {
         lda #0
@@ -145,6 +251,11 @@
 
 ; the data the macros use (once, anywhere in bank 0)
 !macro show_data {
+show_kept:  !fill 66                ; +show_remember's
+show_quit:  !text "QUIT"
+show_put:   !byte $14, $18, $19, $1d, $1e, $20, $21, $22, $23, $24, $25    ; $D054, $D058-9, $D05D-E, $D060-5,
+            !byte $2c, $2d, $2e, $30, $3b                                   ;   $D06C-E, $D070, $D07B
+show_put_end:
 show_dma_colram:                    ; colour RAM ($FF80000), 2,000 bytes = 0
         !byte $0b, $81, $ff, $00
         !byte $03                   ; fill

@@ -41,8 +41,8 @@ python3 -I src/mcp/demo/baubles/run.py           # the same, then in Xemu: the t
 
 On a MEGA65 with the 512 KB core: copy `out/baubles.d81` to the SD card,
 `MOUNT "BAUBLES.D81"`, `BOOT`. While the loop plays, the keys 1, 2 and 3
-show a frame for 2, 3 or 4 refreshes. It runs until a reset, and
-overwrites what MEMM has in the extended memory.
+show a frame for 2, 3 or 4 refreshes. ESC or RUN/STOP leaves it for BASIC 65, and `BOOT` starts it again.
+It overwrites what MEMM has in the extended memory.
 
 ## Where the pixels are
 

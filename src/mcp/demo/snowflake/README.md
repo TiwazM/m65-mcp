@@ -53,8 +53,8 @@ python3 src/mcp/demo/snowflake/run.py xemu 0.45 0.003   # this crystal
 On a MEGA65 with the 512 KB core: copy `out/snowflake.d81` to the SD
 card, `MOUNT "SNOWFLAKE.D81"`, `BOOT`. The line at the top shows the
 crystal's `beta` and `gamma` and counts the steps. A key starts the next
-crystal at once. It runs until a reset, and overwrites what MEMM has in
-the extended memory.
+crystal at once. ESC or RUN/STOP leaves it for BASIC 65, and `BOOT` starts it again.
+It overwrites what MEMM has in the extended memory.
 
 `run.py` grows one crystal in Xemu, prints the time a step takes, and
 compares the crystal's steps with the model's on the host (it needs numpy
