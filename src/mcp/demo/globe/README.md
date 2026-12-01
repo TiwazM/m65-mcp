@@ -20,7 +20,11 @@ dropped command and no aborted program.
 **Where it stands (2026-12-01):** it runs in Xemu from its disk. Keys
 (a letter, cursor right, cursor up) and the joystick (left, down, fire)
 were sent to it there, and each added to the turning and the turbulence
-as it should, read back from F12-F15. It has not run on a MEGA65.
+as it should, read back from F12-F15. On a MEGA65 R6 (the 512 KB core
+loaded over JTAG, NTSC): 1,201 frames in 20.05 s, 59.89 a second, a
+frame's work 12.4 to 12.9 ms after a shake, no complaint from the MCP,
+the picture on HDMI as it should be. There it was shaken through the
+byte at `$0370`: a real joystick and the keyboard have not been used.
 
 ## Running it
 

@@ -25,11 +25,12 @@ Measured in Xemu (the `mcp` branch with `-ram512`), whose timing of the
 MCP, the CPU, the DMA and the attic RAM is taken from a MEGA65 R6. The MCP
 reported no dropped command and no aborted program.
 
-**Where it stands (2026-12-01):** it runs in Xemu from its disk. It has
-not run on a MEGA65. One thing to watch there: the playback copies each
-frame out of the attic RAM, which is slow to read (24 ms for a frame) and
-uneven on the real machine; if a copy takes longer than two refreshes
-now and then, the loop stutters.
+**Where it stands (2026-12-01):** it runs in Xemu from its disk, and on a
+MEGA65 R6 (the 512 KB core loaded over JTAG, NTSC): a frame traced in
+1.034 s there (Xemu: 1.033), the loop played at 29.9 frames a second,
+every frame 33.4 ms of the twelve looked at, no complaint from the MCP,
+the picture on HDMI as it should be. The attic RAM's uneven reading does
+not show: a copy fits its two refreshes. Not tried on the machine: PAL.
 
 ## Running it
 

@@ -35,7 +35,10 @@ Measured in Xemu (the `mcp` branch with `-ram512`), PAL and NTSC alike.
 crystals grown there (`beta` 0.60, `gamma` 0.001 in PAL; 0.45, 0.003 in
 NTSC) were done after 315 and 824 steps, exactly the steps the model
 takes on the host with those numbers; the MCP reported no dropped command
-and no aborted program. It has not run on a MEGA65.
+and no aborted program. On a MEGA65 R6 (the 512 KB core loaded over JTAG,
+NTSC) a crystal with `beta` 0.60, `gamma` 0.001 was done after 357 steps,
+the model's 357, at 77.8 ms a step as in Xemu, the picture on HDMI as it
+should be. Not tried on the machine: PAL.
 
 ![Growing](growing.png)
 

@@ -19,11 +19,14 @@ the MEGA65, and leans on them every frame:
   the DMA fills and copies into it, and the CPU writes the snow into it.
 
 **Where it stands (2026-12-01):** it runs in Xemu (the `mcp` branch with
-`-ram512`), from its disk, in PAL and in NTSC. It has not run on a MEGA65
-yet. What a MEGA65 would show that Xemu cannot: whether the VIC-IV of the
-512 KB core shows full-colour characters and sprites out of the extended
-memory (MEMTEST only checked a text screen there), and whether a frame's
-work fits a refresh on the real machine as it does in Xemu.
+`-ram512`), from its disk, in PAL and in NTSC, and on a MEGA65 R6 (the
+512 KB core loaded over JTAG, NTSC, the disk mounted from the SD card):
+1,798 frames in 30.03 s there, 59.87 a second, a frame's work 14.7 to
+15.3 ms (frame 64: 15.17 ms, Xemu's 15.14), no complaint from the MCP,
+and the picture on HDMI as it should be. So the 512 KB core's VIC-IV does
+show full-colour characters out of the extended memory. Not tried on the
+machine: PAL, and Santa's sprites were not on the screen when the picture
+was looked at.
 
 ## Running it
 
