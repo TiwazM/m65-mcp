@@ -64,7 +64,7 @@ None open.
   program in a normal boot that talks to the SD and flash controller
   before the ROM starts. **A core for a flash slot:
   `NO_FLASHMENU=0 zsh m65build/run-build.sh`.**
-- **The 512 KB of chip RAM (branch `memm`): a freeze saves 384 KB.**
+- **The 512 KB of chip RAM (since release v1.2): a freeze saves 384 KB.**
   Hyppo's freeze list is as it was, and a freeze slot on the SD card is
   512 KB, of which a freeze takes about 454 KB already: the 128 KB at
   `$60000-$7FFFF` do not fit, and are neither saved nor restored. Xemu's

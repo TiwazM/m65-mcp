@@ -1,9 +1,9 @@
 # M65-MCP - the MEGA65 Mathematics Coprocessor
 
-> **Branch `memm`: 512 KB of chip RAM, and a manager for the new part.**
-> A trial of an idea. On this branch the core is built with 512 KB of
-> chip RAM instead of 384 KB, so `$60000-$7FFFF` is RAM that the ROM,
-> BASIC 65 and Hyppo do not use. [`src/memm`](../src/memm/) is **MEMM, the
+> **Since release v1.2: 512 KB of chip RAM, and a manager for the new
+> part.** The core is built with 512 KB of chip RAM instead of 384 KB,
+> so `$60000-$7FFFF` is RAM that the ROM, BASIC 65 and Hyppo do not use.
+> [`src/memm`](../src/memm/) is **MEMM, the
 > MEGA65 Extended Memory Manager**, which puts it to use the way DOS used
 > its high memory: at start-up `MEMM.SYS` loads the modules that
 > `CONFIG.SYS` names (`DEVICEHIGH=MCPLIB.MEM`) into that RAM, and any
@@ -22,8 +22,9 @@
 > same but for the 720p work below) did so from a flash slot as well,
 > `MEMTEST` for 73 passes without an error. That is one board on two
 > evenings. A freeze saves 384 KB as before, so not the new part.
-> The rest of this page is the core as on `main`, except that this
-> branch's 720p is the newer one (below).
+> It began on the branch `memm`, which `main` took in with release
+> v1.2. Up to v1 the core has 384 KB, and the first version of the 720p
+> (below).
 
 A variant of the [MEGA65 core](https://github.com/MEGA65/mega65-core)
 (branch `development`) with an FP32 and vector coprocessor in the spirit of
@@ -54,7 +55,8 @@ A core file for the MEGA65 R6 is on the
 [releases page](https://github.com/TiwazM/m65-mcp/releases). Copy it to the
 SD card and put it into a slot with the MEGA65's flash menu (NO SCROLL held
 at power-on), as any other core. It is the MEGA65 as before with the MCP
-added, and with HDMI at 720p as an option (below). The R6 is the only board
+added, since v1.2 with 512 KB of chip RAM, and with HDMI at 720p as an
+option (below). The R6 is the only board
 the MCP is built for.
 
 The design and its decisions are in [`src/mcp/MCP.md`](../src/mcp/MCP.md).
@@ -90,6 +92,13 @@ newest commit. On top of it:
   (the instance and its chip select, in the fastio slot of the unused vFPGA
   at `$FFDF000`) and three files in `vivado/mega65r6_gen.tcl`. MEGA65 R6
   only. No changes to the 45GS02 or the VIC-IV.
+- **512 KB of chip RAM** in place of 384 KB, since v1.2: the MEGA65's CPU
+  decodes `$00000-$7FFFF` as chip RAM as it is, so it is three numbers,
+  the size `mempacker` is given in the `Makefile` and `chipram_size` in
+  `src/vhdl/gs4510.vhdl` and `src/vhdl/viciv.vhdl`. It takes 128 block
+  RAMs instead of 96, which the R2 and the Nexys4 DDR have no room for:
+  those two do not build from this source
+  ([`src/memm`](../src/memm/README.md), "The core").
 - **HDMI at 720p** on the R3, R4 and R6: `$D61A` bit 5, or "digital video
   size" on the Video tab of Configure, sends the picture upscaled to 720p
   (4:3 within 16:9) in place of 576p or 480p, for the displays that do not
@@ -98,7 +107,7 @@ newest commit. On top of it:
   1980 clocks (PAL) or 1650 (NTSC), which a strict display wants: the
   pixel clock follows the VIC-IV's frame, so the frame rate stays the
   MEGA65's (50.08 or 59.83 Hz), and a change between PAL and NTSC is one
-  short drop-out. (Release v1 and `main` have the first version: NTSC as
+  short drop-out. (Release v1 has the first version: NTSC as
   frames of a varying number of lines, announced as of variable refresh
   rate, which some displays leave black; `$D61A` bit 6, which turned
   that off, is gone here.)

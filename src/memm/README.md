@@ -211,7 +211,7 @@ other exactly that.
 
 ## The core
 
-This branch's core has the RAM: the M65-MCP's core with its chip RAM
+The M65-MCP's core has the RAM since release v1.2: its chip RAM is
 built at 512 KB instead of 384 KB. The MEGA65's CPU decodes
 `$00000-$7FFFF` as chip RAM as it is, so the change is three numbers: the
 size `mempacker` is given in the Makefile, and `chipram_size` in
@@ -224,8 +224,8 @@ RAMs, the 512 KB take 128.
   before it). Build it with
   `NO_FLASHMENU=0 zsh m65build/run-build.sh`.
 - **The R2 and the Nexys4 DDR** have not: their FPGA has 135 tiles, and
-  the core with 384 KB uses 130.5 of them. This branch's Makefile builds
-  the 512 KB for every board, so those two do not build from it.
+  the core with 384 KB uses 130.5 of them. The Makefile builds the 512 KB
+  for every board, so those two do not build from this source.
 - **Xemu** has 384 KB as well; the `mcp` branch of TiwazM/xemu_ai_agent
   has an option for the rest, `-ram512`: for the CPU and the DMA, and its
   VIC-IV shows a text screen from there (MEMTEST's check). A character
