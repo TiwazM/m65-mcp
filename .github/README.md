@@ -11,16 +11,19 @@
 > the MCP SDK's library. `MEMTEST`, on the same disk, tests the new
 > memory itself.
 >
-> Where it stands (2026-11-30): it works in Xemu, with the `mcp` branch's
-> option `-ram512`, and **on an R6**: the core with the 512 KB (it builds
-> with `NO_FLASHMENU=0 zsh m65build/run-build.sh` and meets timing),
-> flashed into a slot, ran `MEMTEST` for 73 passes without an error, MEMM
-> with its examples, and the SDK's six examples; loaded over JTAG before
-> that, the same. That is one board on one evening. The core file and
-> the disk are the pre-release
-> [v1-512k](https://github.com/TiwazM/m65-mcp/releases/tag/v1-512k). A
-> freeze saves 384 KB as before, so not the new part.
-> The rest of this page is the core as on `main`.
+> Where it stands (2026-12-01): it works in Xemu, with the `mcp` branch's
+> option `-ram512`, and **on an R6**. The core with the 512 KB (it builds
+> with `NO_FLASHMENU=0 zsh m65build/run-build.sh` and meets timing) and
+> the disk are release
+> [v1.2](https://github.com/TiwazM/m65-mcp/releases/tag/v1.2): loaded
+> over JTAG, that core passed `MEMTEST`, MEMM with its examples, and the
+> SDK's six examples. The build before it
+> ([v1-512k](https://github.com/TiwazM/m65-mcp/releases/tag/v1-512k), the
+> same but for the 720p work below) did so from a flash slot as well,
+> `MEMTEST` for 73 passes without an error. That is one board on two
+> evenings. A freeze saves 384 KB as before, so not the new part.
+> The rest of this page is the core as on `main`, except that this
+> branch's 720p is the newer one (below).
 
 A variant of the [MEGA65 core](https://github.com/MEGA65/mega65-core)
 (branch `development`) with an FP32 and vector coprocessor in the spirit of
@@ -91,12 +94,18 @@ newest commit. On top of it:
   size" on the Video tab of Configure, sends the picture upscaled to 720p
   (4:3 within 16:9) in place of 576p or 480p, for the displays that do not
   show those as 4:3; "720p made for: a 21:9 display" is for ultrawide
-  monitors. NTSC at 720p is announced as of variable refresh rate, and
-  with "digital video: DVI only" it still is, the sound being silence then.
+  monitors. The 720p is the standard's raster to the clock, 750 lines of
+  1980 clocks (PAL) or 1650 (NTSC), which a strict display wants: the
+  pixel clock follows the VIC-IV's frame, so the frame rate stays the
+  MEGA65's (50.08 or 59.83 Hz), and a change between PAL and NTSC is one
+  short drop-out. (Release v1 and `main` have the first version: NTSC as
+  frames of a varying number of lines, announced as of variable refresh
+  rate, which some displays leave black; `$D61A` bit 6, which turned
+  that off, is gone here.)
   With it come three fixes to the core: the CIAs' timers power up as
   `$FFFF` (BASIC 65 up to V920413 otherwise stays on a blue screen with
   this `development`), a framing bit of the HDMI packets, and the R4's
-  build script. The five commits are the ones proposed upstream in
+  build script. The seven commits are the ones proposed upstream in
   [MEGA65/mega65-core#982](https://github.com/MEGA65/mega65-core/pull/982);
   their messages have the details, and `src/tests/upscaler/` and
   `src/tests/hdmi/` the simulations.

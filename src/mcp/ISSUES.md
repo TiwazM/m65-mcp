@@ -73,7 +73,9 @@ None open.
   the core with the full MCP, loaded over JTAG and then flashed into a
   slot (the pre-release `v1-512k`), ran `MEMTEST` (31 and 73 passes, no
   errors), MEMM's checks ([`../memm`](../memm/)) and the SDK's six
-  examples (2026-11-30): one board, one evening, NTSC.
+  examples (2026-11-30): one board, one evening, NTSC. Release `v1.2`
+  is that core with the newer 720p work; loaded over JTAG on the same
+  board it passed the same checks (2026-12-01), not yet from a slot.
 - **A core built with the flash menu (NO_FLASHMENU=0) does not stay when
   loaded over JTAG.** On its first boot megaflash asks the FPGA whether it
   was started from flash (`PEEK($D6C5) AND 1`), and if not it starts a

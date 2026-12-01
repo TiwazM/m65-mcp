@@ -17,14 +17,18 @@ It needs a core that has the RAM (see "The core" below). On any other
 MEGA65 the loader says so and goes on, and a program that asks for a
 module is told there is none.
 
-**Where it stands (2026-11-30):** all of it works in Xemu, and its test
-passes there. On a MEGA65 it has run on one R6, the core first loaded
-over JTAG and then flashed into a slot: from the slot `MEMTEST` for 73
-passes without an error (31 before, over JTAG), then what `test.py`
-checks, step by step (the start-up, both examples, a reset, the memory
-test from the disk, and its twin with the faults, which it named). The
-core file and the disk are the pre-release
-[v1-512k](https://github.com/TiwazM/m65-mcp/releases/tag/v1-512k).
+**Where it stands (2026-12-01):** all of it works in Xemu, and its test
+passes there. On a MEGA65 it has run on one R6. The first core
+(pre-release
+[v1-512k](https://github.com/TiwazM/m65-mcp/releases/tag/v1-512k)) was
+loaded over JTAG and then flashed into a slot: from the slot `MEMTEST`
+for 73 passes without an error (31 before, over JTAG), then what
+`test.py` checks, step by step (the start-up, both examples, a reset,
+the memory test from the disk, and its twin with the faults, which it
+named). The core of release
+[v1.2](https://github.com/TiwazM/m65-mcp/releases/tag/v1.2), the same
+with the newer 720p, passed those steps loaded over JTAG. That release
+has the core file and the disk.
 
 ## What is here
 
@@ -216,7 +220,8 @@ RAMs, the 512 KB take 128.
 
 - **The R6** (and by its FPGA the R3, R4 and R5) has the room: the build
   uses 186.5 of 365 block-RAM tiles and meets timing, the CPU's clock
-  with 1.1 ns to spare. Build it with
+  with 0.18 ns to spare in release v1.2's build (1.1 ns in the one
+  before it). Build it with
   `NO_FLASHMENU=0 zsh m65build/run-build.sh`.
 - **The R2 and the Nexys4 DDR** have not: their FPGA has 135 tiles, and
   the core with 384 KB uses 130.5 of them. This branch's Makefile builds
@@ -244,7 +249,7 @@ prints 170 and 85 where the RAM is.
   should call `memm_find` whenever it starts, not once and remember.
 - **Only this core has it.** That is why `memm_find` exists: a program
   that wants to run everywhere carries a fallback.
-- **On a MEGA65 it has run on one R6, on one evening** (2026-11-30), the
-  core loaded over JTAG and then from a flash slot, the disk mounted
-  with `MOUNT "MEMM.D81"`. Not tried: a mount by the freezer, PAL, and a
-  run of hours.
+- **On a MEGA65 it has run on one R6, on two evenings** (2026-11-30 and
+  2026-12-01), the core loaded over JTAG and, the first of the two
+  builds, from a flash slot, the disk mounted with `MOUNT "MEMM.D81"`.
+  Not tried: a mount by the freezer, PAL, and a run of hours.
