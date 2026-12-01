@@ -180,6 +180,9 @@ src/mcp/demo/xmas/out/
 # The ray tracer's files and disk image (src/mcp/demo/baubles/run.py)
 src/mcp/demo/baubles/out/
 
+# The snowflake's files and disk image (src/mcp/demo/snowflake/run.py)
+src/mcp/demo/snowflake/out/
+
 # M65-MCP SDK examples (src/mcp/sdk/run.py)
 src/mcp/sdk/out/
 

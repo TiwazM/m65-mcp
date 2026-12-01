@@ -59,6 +59,7 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 | `demo/show/` | on the screen: the Mandelbrot at 320 x 200 in 256 colours, and a turning lit torus at 30 frames a second (a vertex program and a face program in the MCP, DMA throughout) |
 | `demo/xmas/` | a Christmas demo for the 512 KB core: a lit, turning tree, 1,024 snowflakes in 3D and a palette animation at 50 or 60 frames a second, both frame buffers in the extended memory ([its README](demo/xmas/README.md)) |
 | `demo/baubles/` | a ray tracer in the MCP's program memory: three mirrored baubles over a checkered floor, a pass a pixel, a second for a 320 x 200 frame; a loop of 32 traced on the screen, then played from the attic RAM ([its README](demo/baubles/README.md)) |
+| `demo/snowflake/` | an ice crystal grown on a hexagonal grid of 128 x 128 FP32 (Reiter's model): the two grids are the extended memory, the MCP does every sum, 13 steps a second ([its README](demo/snowflake/README.md)) |
 
 ## Running the checks
 
