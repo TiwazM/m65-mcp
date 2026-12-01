@@ -1,0 +1,133 @@
+# XMAS - a Christmas demo for the M65-MCP on the 512 KB core
+
+![The demo in Xemu](xmas.png)
+
+A fir tree with baubles and gifts turns in front of a winter night, a star
+spins on its top, 1,024 snowflakes fall around it, behind it and in front
+of it, the aurora and the lettering shimmer, and every 26 seconds Santa
+comes by. 320 x 200 in 256 colours, a new frame every refresh: 50 a second
+in PAL, 60 in NTSC.
+
+It is a test as much as a demo. It needs both things this branch adds to
+the MEGA65, and leans on them every frame:
+
+- **The M65-MCP** does all of the arithmetic: about 1,340 passes of its
+  programs a frame. The demo has no sine table; the MCP works out every
+  sine and cosine too.
+- **The 512 KB core's extended memory** (`$60000-$7FFFF`) holds both frame
+  buffers and Santa's sprites. Every pixel on the screen is shown from it,
+  the DMA fills and copies into it, and the CPU writes the snow into it.
+
+**Where it stands (2026-12-01):** it runs in Xemu (the `mcp` branch with
+`-ram512`), from its disk, in PAL and in NTSC. It has not run on a MEGA65
+yet. What a MEGA65 would show that Xemu cannot: whether the VIC-IV of the
+512 KB core shows full-colour characters and sprites out of the extended
+memory (MEMTEST only checked a text screen there), and whether a frame's
+work fits a refresh on the real machine as it does in Xemu.
+
+## Running it
+
+```
+python3 -I src/mcp/demo/xmas/run.py build     # out/xmas.d81
+python3 -I src/mcp/demo/xmas/run.py           # the same, then in Xemu: screenshots and timing
+```
+
+- **On a MEGA65** with the 512 KB core (the pre-release
+  [v1-512k](https://github.com/TiwazM/m65-mcp/releases/tag/v1-512k)): copy
+  `out/xmas.d81` to the SD card, then `MOUNT "XMAS.D81"` and `BOOT`. The
+  loader takes a few seconds; the demo then runs until a reset. It
+  overwrites what MEMM has in the extended memory: `BOOT` MEMM's disk again
+  afterwards.
+- **In Xemu:** `xmega65 -ram512 -8 src/mcp/demo/xmas/out/xmas.d81`.
+  `run.py` does that without a window, steps the demo to a few moments
+  with a screenshot of each (`out/xmas_<T>.png`), then lets it run and
+  prints the frame rate, the longest frame, and whether the MCP dropped a
+  command. `XEMU_ARGS="-videostd 1"` for NTSC.
+
+On a core without the extended memory, or without the MCP, the demo says
+so and ends.
+
+Needs ACME, Python 3 and m65rs (MEGA65 Studio); Xemu as for the other
+runners ([`../xemu.py`](../xemu.py)).
+
+## What the MCP does
+
+Six programs, 134 entries of its program memory ([`xmas.py`](xmas.py) has
+them):
+
+| Program | A pass | Passes a frame |
+|---|---|---|
+| `sincos` | the sine and cosine of an angle given in turns: two Taylor series on half the angle, then the double-angle formulas | 9 |
+| `mkrx`, `mkry` | a rotation about x or y from them, as F0-F15 | 7 |
+| vertex | a vertex: its pixel | 123 |
+| face | a triangle: its colour (one light and an ambient term, into a ramp of the palette of its own), its depth bucket, whether it faces the eye. A bauble is a face too | 177 |
+| snow | a snowflake: it falls and comes in again at the top (`FCMP`, `PSKIP`), then its pixel, its depth and its clip codes | 1,024 |
+
+Around them the CPU only strings commands together: the camera's sway is
+`FILD` the time, `FMUL` a rate, `sincos`, scale, `sincos` again, `mkrx`,
+`MMUL`. The light and the eye are turned into each mesh's own space with
+`MTXV` and written into the face program as constants. Santa's place is a
+fraction of the time and a sine, read from MINT.
+
+Time is the CIA's clock, not the frame count, so everything moves at the
+same speed whatever the frame rate; and every rate is a whole number of
+turns in 65,536 units of time, so nothing jumps when the time wraps.
+
+## What the memory holds
+
+| | |
+|---|---|
+| `$02001-$08FFF` | the program, its DMA lists and the MCP's records (bank 0) |
+| `$09600-$0B8FF` | tables: the vertices' pixels, the faces' results and bucket lists, the flakes |
+| `$0C000`, `$0C800` | two screen RAMs |
+| `$40000` | the picture behind, 64,000 bytes in a frame buffer's order (`XMAS.PIC`) |
+| `$50000` | the palette's animation, 128 steps of 128 colours, then the baubles' pictures (`XMAS.PAL`) |
+| `$60000`, `$70000` | **the two frame buffers** |
+| `$7FA00` | **Santa's sprites**, in the bytes behind the second frame buffer |
+
+The baubles are not triangles. The light does not turn with the tree, so a
+lit ball looks the same from every side: each bauble is one vertex and one
+face for the MCP (where it is, how far), and the CPU copies a ready picture
+of a ball in its colour and size there, a column at a time, among the
+triangles in depth order.
+
+## A frame
+
+In Xemu, whose CPU, memory, DMA and CIA timing is measured against a
+MEGA65 R6 (frame 64):
+
+| | PAL | NTSC |
+|---|---|---|
+| the camera, Santa, snow layer 0 issued | 0.12 ms | 0.12 ms |
+| half the picture copied (DMA) while the MCP does layer 0; its results scattered, layer 1 issued | 1.89 | 1.85 |
+| the other half copied; layer 1 scattered | 1.85 | 1.88 |
+| the tree issued; meanwhile the flakes behind it drawn | 1.62 | 1.54 |
+| the star; the meshes' results scattered | 0.25 | 0.25 |
+| the visible faces linked into depth buckets | 0.23 | 0.23 |
+| the triangles and baubles drawn, far to near | 6.86 | 8.16 |
+| the flakes in front | 1.25 | 1.11 |
+| **in all** | **14.06** | **15.14** |
+| the longest frame of a whole turn | 14.51 | 15.33 |
+| a refresh | 19.97 | 16.68 |
+
+Then it waits for the bottom border, swaps the screen RAM, and the DMA
+writes the palette's next step. NTSC's pixels are narrower, so the tree is
+more of them wide and takes longer to draw: there the margin is 1.3 ms. If
+a MEGA65 turns out slower than that, the demo still runs, at every second
+refresh.
+
+The MCP is never what the frame waits for: each of its jobs runs while the
+DMA or the CPU does something else.
+
+## Files
+
+| | |
+|---|---|
+| `xmas.py` | the models, the six programs, the palette and its animation, the picture, the baubles' pictures, Santa's sprites: everything `xmas.asm` includes, and `out/preview_<T>.png` on request (the frame as the host draws it) |
+| `xmas.asm` | the demo |
+| `autoboot.bas` | the disk's loader: the picture and the palette into banks 4 and 5, then the demo |
+| `run.py` | builds, and runs it in Xemu |
+
+For a look at the machine while it runs: `$0345-$0346` count the frames,
+`$0347` holds the MCP's complaints (0: none), `$036C-$036D` the longest
+frame's work in ticks of the CIA's clock; `xmas.asm`'s head has the rest.

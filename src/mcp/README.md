@@ -57,6 +57,7 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 | `demo/xemu.py` | starts and stops a headless Xemu with the MCP for the runners (`--xemu`) |
 | `demo/mandel/`, `demo/vtime/` | the Mandelbrot benchmark; every command's timing (the reference's tables) |
 | `demo/show/` | on the screen: the Mandelbrot at 320 x 200 in 256 colours, and a turning lit torus at 30 frames a second (a vertex program and a face program in the MCP, DMA throughout) |
+| `demo/xmas/` | a Christmas demo for the 512 KB core: a lit, turning tree, 1,024 snowflakes in 3D and a palette animation at 50 or 60 frames a second, both frame buffers in the extended memory ([its README](demo/xmas/README.md)) |
 
 ## Running the checks
 
