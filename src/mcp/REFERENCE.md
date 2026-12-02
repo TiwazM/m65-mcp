@@ -2,13 +2,21 @@
 
 What the MEGA65 Mathematics Coprocessor looks like to a program: its
 registers, commands, memory layout and timing. This describes the unit as
-built (MVER `$03`). The reasons, the alternatives and the build history
-are in [`MCP.md`](MCP.md) and [`MCP1.md`](MCP1.md) to [`MCP3.md`](MCP3.md);
+built (MVER `$04`). The reasons, the alternatives and the build history
+are in [`MCP.md`](MCP.md) and [`MCP1.md`](MCP1.md) to [`MCP4.md`](MCP4.md);
 the ACME include is [`include/mcp.inc`](include/mcp.inc), worked examples
 are in [`sdk/`](sdk/), and known problems in [`ISSUES.md`](ISSUES.md).
 
+**Which unit a core has:** MVER says. `$03` is MCP-3: the released cores
+up to v1.2. `$04` is MCP-4's first stage, which this repository's sources
+build: everything MCP-3 has, unchanged, plus what is marked **(MCP-4)**
+here and all of [15](#15-the-state-memory-pointers-and-loops-mcp-4).
+Software for MCP-3 runs on it as it is.
+
 Every timing here was measured on a MEGA65 R6 (`demo/vtime/vtime.py`,
 `demo/geo/geo.py`); a clock is the core's 40.5 MHz clock, 24.7 ns.
+MCP-4's timings are the hardware's in simulation, clock for clock; on
+the R6 a program of 180,000 clocks took what they add up to, to 0.1%.
 
 Without a MEGA65: Xemu's `mcp` branch emulates the unit as described here,
 its timing included ([`README.md`](README.md), "Without a MEGA65").
@@ -29,6 +37,7 @@ its timing included ([`README.md`](README.md), "Without a MEGA65").
 12. [Reset](#12-reset)
 13. [The 45GS02's side](#13-the-45gs02s-side)
 14. [DMA](#14-dma)
+15. [The state memory, pointers and loops (MCP-4)](#15-the-state-memory-pointers-and-loops-mcp-4)
 
 ## 1. Overview
 
@@ -43,6 +52,10 @@ I/O at `$FFDF000-$FFDFFFF`. It holds:
   of passes without the CPU.
 - **A vertex array** (16 KB) that programs read records from, and **a
   result buffer** (32 KB, 1,024 entries of 32 bytes) that they write to.
+- **(MCP-4)** The result buffer is the first quarter of **the state
+  memory**, 128 KB, which programs also read, through **four pointers,
+  P1-P4**; and programs can loop and jump
+  ([15](#15-the-state-memory-pointers-and-loops-mcp-4)).
 
 The CPU sends **commands**. Each is one write (or one 32-bit write), goes
 into a 16-entry queue and runs in order. Results stay in the registers
@@ -50,7 +63,8 @@ until the CPU reads them. Nothing interrupts and nothing stalls the CPU: a
 program polls MSTATUS and reads when the unit is idle.
 
 **Is it there?** MID at `$FFDF101` reads `$4D` ("M") and MVER at `$FFDF102`
-reads `$03`. On a core without the MCP that address reads `$00`.
+reads `$04` (`$03` on a core with MCP-3). On a core without the MCP that
+address reads `$00`.
 
 ## 2. Memory map
 
@@ -59,14 +73,15 @@ Offsets are from `$FFDF000`.
 | Offset | | Access |
 |---|---|---|
 | `$000-$00F` | the vertex page: the vertex array's port and the vertex path's registers ([4.2](#42-the-vertex-page-000-00f)) | read, write |
-| `$010-$0FF` | reserved | reads 0 |
+| `$010-$01F` | **(MCP-4)** the pointers P1-P4 ([15.2](#152-pointers)) | read, write |
+| `$020-$0FF` | reserved | reads 0 |
 | `$100-$137` | the control page: status, results, the stream and program ports ([4.1](#41-the-control-page-100-137)) | read, write |
 | `$180-$1FF` | register forms: a write to `$180 + opcode` issues a command | write |
 | `$200-$2FF` | wide forms: two writes at `$200 + op * 2` issue a command | write |
 | `$300-$3FF` | reserved | reads 0 |
 | `$400-$43F` | F0-F15, four bytes each: read | read |
 | `$400-$7FF` | memory forms: a 32-bit write to `$400 + m * 64 + d * 4` issues a command | write |
-| `$800-$FFF` | the window: 2 KB of the result buffer, chosen by VBANK | read |
+| `$800-$FFF` | the window: 2 KB of the result buffer, chosen by VBANK | read; **(MCP-4)** write |
 
 Reads of anything not listed return 0; writes there do nothing.
 
@@ -87,7 +102,7 @@ Reads of anything not listed return 0; writes there do nothing.
 |---|---|---|
 | `$100` | MSTATUS | read: bit 0 **busy** (a command queued or running, a program running, or bytes on their way to the result buffer); bit 1 the queue nearly full (12 or more queued); bit 2 **overrun** (sticky: a command arrived with the queue full and was dropped); bit 3 **bad opcode** (sticky: a reserved command was ignored); bit 4 a program running; bit 5 **a program aborted** (sticky; MPERR says why); bit 7 any MFLAGS bit set. Write any value: clears bits 2, 3 and 5 |
 | `$101` | MID | reads `$4D` |
-| `$102` | MVER | reads `$03` |
+| `$102` | MVER | reads `$04` (MCP-3: `$03`) |
 | `$103` | MQLEN | read: commands queued, not counting the one running (0-16) |
 | `$104` | MCTRL | bits 0-1 the rounding mode: 0 to nearest-even, 1 toward -∞, 2 toward +∞, 3 toward 0. A write is queued (it is the command SETCTRL), so it applies to the commands after it. A read gives the mode in effect |
 | `$105` | MFLAGS | the sticky exception flags: bit 0 invalid, bit 1 divide by zero, bit 2 overflow, bit 3 underflow, bit 4 inexact. A read gives the flags of the commands completed so far. A write is queued (SETFLAGS) and replaces them, so writing 0 clears them |
@@ -122,7 +137,8 @@ first poll MSTATUS until bit 0 is clear.
 | `$008` | VFMT | the record format, 5 bits ([10.1](#101-records-vfmt)) |
 | `$009` | VPOSEXP | s16 positions are scaled by 2^-n (n 0-15) |
 | `$00C-$00D` | VTXIDX | the result buffer entry the stores go to (0-1023). VEND moves it on, wrapping from 1023 to 0 |
-| `$00E` | VBANK | which 2 KB (64 entries) of the result buffer the window shows (0-15) |
+| `$00E` | VBANK | which 2 KB (64 entries) of the result buffer the window shows (0-15). **(MCP-4)** 0-63: of the state memory |
+| `$010-$01F` | P1-P4 | **(MCP-4)** the pointers, 4 bytes each, low byte first: a word's address in the state memory (15 bits; the rest reads 0) |
 
 All of these read back. Unlike commands, **writes here take effect at
 once**: write them while the unit is idle.
@@ -164,6 +180,9 @@ A write to `$400 + d * 4` (m = 0) is FMOVE: it loads Fd.
 
 Two byte writes: `(d << 4) | s` to `$200 + op * 2`, then `t << 4` to
 `$201 + op * 2`. The second write issues the command. Ops `$00-$7F`.
+**(MCP-4)** The second byte's low four bits are a fourth field, u, which
+some commands use (`(t << 4) | u`); MCP-3 does not look at them, and
+software for it writes 0 there.
 
 ```
         ldz #$02 * 2        ; FMUL3 (Z = the offset from $FFDF200)
@@ -184,7 +203,7 @@ MPLOAD takes the same format into program memory.
 |---|---|---|
 | `$00-$7F` | 2 | a register form: the opcode, then `(d << 4) \| s` |
 | `$80-$8F` | 6 | a memory form: `$80 + m`, `d << 4`, then v (4 bytes, low first) |
-| `$90` | 4 | a wide form: `$90`, the op, `(d << 4) \| s`, `t << 4` |
+| `$90` | 4 | a wide form: `$90`, the op, `(d << 4) \| s`, `t << 4` (**(MCP-4)** `(t << 4) \| u`) |
 | `$91-$FF` | 2 | reserved: ignored, MSTATUS bit 3 |
 
 ### 5.5 The queue
@@ -263,7 +282,7 @@ Forms 0-10 are the register forms `$00-$0A` with v in place of Fs.
 | 12 | FILD | Fd = float(v as int32), MCTRL's mode |
 | 13 | FXLD | Fd = float(v as s15.16) |
 | 14 | PRUN | run a program: v bits 0-8 its first entry, bits 16-31 the passes (0: 65,536). d is ignored ([9](#9-programs)) |
-| 15 | | reserved |
+| 15 | PSET | **(MCP-4)** sets or moves pointers, or the list ([15.3](#153-commands)). MCP-3: reserved |
 
 ### 6.3 Wide forms (scalar)
 
@@ -417,9 +436,10 @@ pass to pass, and are how it takes its inputs and returns its results.
 | wide `$28` | PSKIP | if `MCOND and (d << 4 \| s)` is not 0, skip the next t commands (0-15). A skip past entry 511 aborts (MPERR 1) |
 
 Outside a program all three do nothing. PEXIT and PSKIP wait for MCOND, so
-`FCMP` then `PEXIT` needs nothing in between. There are no backward jumps
-and no calls: a pass is straight-line code with skips, and the loop is the
-pass count.
+`FCMP` then `PEXIT` needs nothing in between. In MCP-3 there are no
+backward jumps: a pass is straight-line code with skips, and the loop is
+the pass count. **(MCP-4)** adds counted loops and a jump either way
+(PCNT, PLOOP, PJUMP: [15.4](#154-loops-and-jumps)). There are no calls.
 
 ### 9.4 Ending early
 
@@ -444,7 +464,7 @@ With no program running, set MPPTR and read the 8 bytes of MPREAD:
 | `$130` | the form: 0 register, 1 memory, 2 wide. Reading it latches the rest |
 | `$131` | the opcode (a memory form: `$80 + m`) |
 | `$132` | `(d << 4) \| s` |
-| `$133-$136` | the operand: a memory form's v; a wide form's `t << 4` in the low byte |
+| `$133-$136` | the operand: a memory form's v; a wide form's `t << 4` (and u) in the low byte |
 | `$137` | 0. Reading it advances MPPTR |
 
 ### 9.6 Example
@@ -495,14 +515,18 @@ reads the buffer through the window at `$800-$FFF`: 64 entries at a time,
 entry `VBANK * 64 + k` at `$800 + k * 32`. Reading has no side effects.
 What goes where in an entry is the program's choice.
 
+**(MCP-4)** The buffer is the first 32 KB of the state memory
+([15.1](#151-the-state-memory)). VTXIDX still names its 1,024 entries and
+still wraps from 1023 to 0.
+
 ### 10.3 Commands
 
 | Form | Name | Operation |
 |---|---|---|
 | wide `$25` | VIN | Vd = field t of the record at VINIDX, as FP32: t = 0 the position (x, y, z, 1), 1 the normal (nx, ny, nz, 0), 2 the colour (r, g, b, a). A field VFMT lacks, or t > 2: reserved |
 | register `$1A` | VNEXT | VINIDX moves on by one record (VFMT's size) |
-| wide `$26` | VOUT | Fs into the entry at byte 2t, in format d (below) |
-| wide `$27` | VOUTC | Vs's four components as bytes (each x 2^8, rounded, clamped to 0-255) into the entry at byte 2t (t even) |
+| wide `$26` | VOUT | Fs into the entry at byte 2t, in format d (below). **(MCP-4)** with u = 1-4: to byte 2t from the word P1-P4 points at instead |
+| wide `$27` | VOUTC | Vs's four components as bytes (each x 2^8, rounded, clamped to 0-255) into the entry at byte 2t (t even). **(MCP-4)** u as VOUT's |
 | register `$1B` | VPASS | the record's attribute words into the entry, from its word n (the data byte, 0-7; the entry's 8 words wrap) |
 | register `$1C` | VCLIP | Vs's clip codes into MCOND and into the entry's byte 30 |
 | register `$1E` | VEND | the entry done: VTXIDX moves on |
@@ -644,6 +668,8 @@ issued just before it still has it then, the sequence waits there.
   unlit and 89.7 (2.21 µs) lit, measured over 528 vertices.
 - **The Mandelbrot's inner loop** (11 entries) takes about 1.0 µs an
   iteration.
+- **(MCP-4)** A taken PLOOP or PJUMP costs 2 clocks, like a taken PSKIP.
+  The new commands' clocks are in [15.5](#155-timing).
 
 ### 11.4 The CPU's side
 
@@ -678,6 +704,7 @@ Writing MRESET (`$107`):
 - clears MSTATUS's sticky bits, MPCNT and MPERR; sets MPPTR to 0 and
   MPLIMIT to `$100000`; restarts the stream and MPLOAD
 - sets VINPTR, VINIDX, VFMT, VPOSEXP, VTXIDX and VBANK to 0
+- **(MCP-4)** sets P1-P4 and the counters C0-C3 to 0
 
 It **keeps** the contents of program memory, the vertex array and the
 result buffer. The unit is in this state after the core starts; do not
@@ -717,6 +744,7 @@ side effects, so the DMA controller can do the moving. With an enhanced
 | load F registers | copy 4 bytes a register to `$F400 + d * 4`: each fourth byte is an FMOVE |
 | read results | copy from `$F800` (the window), VBANK set first |
 | read one field of every entry | the same with a source step of 32 (option `$83`, `$20`) |
+| **(MCP-4)** write the state memory | copy to `$F800` (the window), VBANK set first, the unit idle |
 
 A list that loads F4-F7 from `values`:
 
@@ -736,3 +764,145 @@ A list that loads F4-F7 from `values`:
 
 The DMA can outrun the queue only with slow commands back to back; check
 MSTATUS bit 2 once when developing a list.
+
+## 15. The state memory, pointers and loops (MCP-4)
+
+MVER `$04`. What a simulation needs and MCP-3 lacked: state that stays in
+the unit and is read and written in place, two records reached at once,
+a table read at a place the program works out, and loops inside a
+program. Why and how it was built: [`MCP4.md`](MCP4.md). A worked
+example: [`sdk/state.asm`](sdk/state.asm).
+
+### 15.1 The state memory
+
+128 KB: 32,768 words of 32 bits. Its first 32 KB are the result buffer
+([10.2](#102-the-result-buffer)), which is now only a name for them.
+
+- **Programs read it and write it** through pointers (EIN, EOUT), and
+  write it at the entry VTXIDX names as before (VOUT, VOUTC, VCLIP,
+  VPASS).
+- **The window** `$800-$FFF` shows 2 KB of it, VBANK 0-63, and is also
+  written: a byte written there goes into the memory. Write it while the
+  unit is idle, as the vertex page.
+- **MRESET keeps its contents.** After the core starts, do not rely on
+  what it holds.
+
+### 15.2 Pointers
+
+Four, **P1-P4**. Each is the address of a word of the state memory, 0 to
+32,767.
+
+- **Everything wraps.** A pointer, and every address made from one, is
+  taken modulo the memory's size: past the end is the beginning. No
+  access outside the memory is possible, and none raises a flag or stops
+  a program.
+- **Nothing straddles.** An FP32 is read and written at a multiple of 4
+  bytes from the memory's start, a 16-bit value at a multiple of 2.
+- **Loads and stores take effect in the program's order.** A load after
+  a store to the same place gets what was stored.
+- **On the bus:** `$010-$01F`, four bytes each, read and written. A write
+  takes effect at once: write them while the unit is idle. A pointer a
+  command is still working out reads as its old value until then.
+- **A pointer number that does not exist** makes the command a reserved
+  one (MSTATUS bit 3; in a program MPERR 4).
+
+### 15.3 Commands
+
+u is the fourth field of a wide form ([5.3](#53-wide-forms)).
+
+| Form | Name | Operation |
+|---|---|---|
+| wide `$29` | EIN | Fd = the value at `off` places from the word Pk points at. `off` is `(s << 4) \| t`, 0-255, in units of the format's size. u bits 0-1: k - 1. u bits 2-3 the format: 0 FP32; 1 FP32's top half (the low half becomes 0); 2 s16 12.4; 3 u16 x 2^-16. Every conversion is exact; no flag is raised |
+| wide `$2D` | EOUT | the same place = Fd, in the same formats. To the integer formats as VOUT converts: MCTRL's mode, clamped, invalid and inexact |
+| wide `$26`, `$27` | VOUT, VOUTC | with u = 1-4: at byte 2t from the word Pu points at (no wrap inside an entry). u = 0: the entry at VTXIDX, as in MCP-3. u above 4: reserved |
+| memory 15 | PSET | v bits 0-23 are a number n, signed. The pointers in the mask d (bit 0 P1 to bit 3 P4) become: n; or, v bits 24-26 = s (1-4), Ps + n; or, v bit 31 set, themselves + n. Other bits of v set, or both s and bit 31: reserved |
+| memory 15, d = 0 | PSET, the list | with no pointer named: VINIDX = v bits 0-13 (bits 1-0 as 0) and VFMT = v bits 16-20; or, v bit 31 set, VINIDX moves on by v bits 0-15. It is queued like any command, which a write to VINIDX is not |
+| wide `$2A` | PGET | Pd = the 16-bit word at byte 2t of the record at VINIDX: a pointer out of a list. d 1-4 |
+| wide `$2B` | PIDX | Pd = Ps + int(Ft), or int(Ft) alone when s is 0: a pointer from a number. Ft is converted as VOUT's s16: MCTRL's mode, -32,768 to 32,767 (beyond: the bound, and invalid), a NaN 0 and invalid. d 1-4, s 0-4 |
+| wide `$2C` | VINW | Fd = word t (0-7) of the record at VINIDX, as it is, whatever VFMT says |
+
+EIN and EOUT reach 255 places from a pointer (1 KB in FP32), VOUT the 32
+bytes it always did.
+
+**Lists** (pairs of particles, links with their lengths) are records in
+the vertex array, walked by VINIDX and VNEXT as vertices are. VFMT gives
+the record's size, 8 to 32 bytes; PGET and VINW read it raw.
+
+### 15.4 Loops and jumps
+
+Four counters, **C0-C3**, of 12 bits.
+
+| Form | Name | Operation |
+|---|---|---|
+| wide `$2E` | PCNT | Cd = n, and n is what Cd starts over from. n is `(s << 8) \| (t << 4) \| u`; 0 counts as 4,096. d 0-3. Works anywhere, from the queue too |
+| wide `$2F` | PLOOP | in a program: Cd one less. If that is not 0: on at entry n (0-511). If it is 0: Cd starts over, and the program goes on. Outside a program: nothing |
+| wide `$30` | PJUMP | in a program: on at entry n if `MCOND and d` is not 0 (MCOND's bits 0-3, FCMP's), or always if d is 0. It waits for MCOND as PSKIP does. Outside a program: nothing |
+
+An entry above 511, or a PLOOP with d above 3, is a reserved command.
+
+- **PLOOP** is a counted loop, and because a counter that runs out starts
+  over, loops nest without being set again:
+
+  ```
+          PCNT   C0, 62           ; cells in a row
+          PCNT   C1, 62           ; rows
+  cell:   ...                     ; one cell
+          PLOOP  C0, cell
+          PSET   P1 P4, +8        ; over to the next row
+          PLOOP  C1, cell
+          PEND
+  ```
+
+- **PJUMP** is PSKIP without its limit of 15 commands, and in both
+  directions. Backward on a compare it is a loop until something has
+  converged.
+- **PEND and PRUN's passes** are as before, and are the outermost loop.
+- **MPLIMIT** counts commands as before, so a loop that never ends is
+  stopped (MPERR 2). A program that loops much may need it raised: it is
+  `$100000` commands after MRESET.
+- **A count comes from the program or the queue, not from data.** Change
+  it by PCNT before the PRUN, or by rewriting the program's entry.
+
+### 15.5 Timing
+
+| Command | Clocks to start | Result ready after |
+|---|---|---|
+| EIN | 1 | 4: Fd, whatever the format |
+| EOUT; VOUT through a pointer | 1 | as VOUT ([11.2](#112-commands)) |
+| VINW | 1 | 3 |
+| PSET, PCNT | 1 | 1 |
+| PGET, PIDX | 1 | 3: the pointer |
+| PLOOP, PJUMP not taken | 1 | |
+| PLOOP, PJUMP taken | 2 | |
+
+- **A load waits for a store on its way:** an EIN does not start in the
+  two clocks after a store has (VOUT, EOUT, VCLIP, a VOUTC's or VPASS's
+  last). That is also what keeps their order.
+- **A pointer has a value still to come or not,** as a register has: what
+  uses or changes a pointer waits for a PGET or PIDX before it.
+- **PIDX** uses the stores' converter, not the divider, so it does not
+  queue behind a divide.
+- **Order a program by steps, not by items.** Commands start in order, so
+  one item's whole chain written out holds up the next item's. The same
+  sums written step by step across two or three items overlap.
+
+Measured on the model with these clocks (`mcp4/particles.py --bench`,
+`mcp4/smoke.py`) and the same in the hardware's simulation:
+
+| A pass of | Clocks |
+|---|---|
+| a particle moved (two loads, gravity, four stores) | 27 |
+| two circles that do not touch / that do, pushed apart | 29 / 99 |
+| two particles brought to their rest distance | 100 |
+| a cell of a 64 x 64 grid blended from four (advection) | 78 |
+| a cell of a Jacobi sweep | 19 |
+
+### 15.6 What software has to mind
+
+- **The queue is still 16 commands,** and still drops what does not fit.
+  Wait for the unit (MSTATUS bit 0) before a group of commands that might
+  not fit behind a running program. Loops are what makes this easy: a
+  whole frame's work can be one PRUN.
+- **A list must not change under a program that reads it.** Wait before
+  writing the vertex array again.
+- **The state memory is not cleared** by MRESET or by anything else.

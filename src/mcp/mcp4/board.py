@@ -3,6 +3,7 @@ test (demo/mcptest.prg), its reads of the state compared with the model's,
 and each timed stretch's microseconds (CIA 2) beside the model's clocks.
 
     python3 board.py BITSTREAM [frames]      the particle scene, its iterations one PRUN
+    python3 board.py xemu [frames]           the same in a headless Xemu (demo/xemu.py)
 
 The bitstream is loaded over JTAG first (the test ends in a loop with
 interrupts off, so each run wants the core afresh): it replaces what runs
@@ -15,10 +16,11 @@ from simcheck import BusUnit
 
 M65 = os.environ.get("M65RS", "/Applications/mega65studio/m65rs")
 DEMO = os.path.join(HERE, "..", "demo")
+LINK = []                                # m65rs's connection options (Xemu: its socket)
 
 
 def m65(*a, check=True):
-    r = subprocess.run([M65] + list(a), capture_output=True, text=True)
+    r = subprocess.run([M65] + LINK + list(a), capture_output=True, text=True)
     if check and r.returncode:
         sys.exit("m65rs %s: %s" % (" ".join(a), r.stdout + r.stderr))
     return r.stdout + r.stderr
@@ -94,18 +96,27 @@ def main():
     prg = os.path.join(out, "mcptest.prg")
     subprocess.run(["acme", "-f", "cbm", "-DNREC=%d" % nrec, "-o", prg, os.path.join(DEMO, "mcptest.asm")], check=True)
     print("%d frames: %d records, %d reads, %d stamps" % (frames, nrec, len(exp), nt))
-    for attempt in range(3):
+    on_xemu = bit == "xemu"
+    if on_xemu:
+        sys.path.insert(0, DEMO)
+        import xemu
+        LINK[:] = xemu.start()
+    for attempt in range(0 if on_xemu else 3):
         print(m65("jtag", "bit", bit).strip().splitlines()[-1])
         time.sleep(10)
         if peek("ffdf101") == 0x4D:
             break
     else:
-        sys.exit("no MCP after three loads")
+        if not on_xemu:
+            sys.exit("no MCP after three loads")
     core = [l for l in m65("info").splitlines() if l.startswith("core:")][0]
     assert peek("ffdf102") == 4, "not an MCP-4 core"
     d7fe = peek("ffd37fe")
     m65("poke", "ffd37fe", "%02x" % (d7fe & 0xEF))          # attic RAM = HyperRAM
-    m65("load", os.path.join(out, "records.bin") + "@8100000")
+    if on_xemu:                              # (the monitor's own load is 16 bytes a frame there)
+        m65("raw", "~load 8100000 " + os.path.abspath(os.path.join(out, "records.bin")))
+    else:
+        m65("load", os.path.join(out, "records.bin") + "@8100000")
     m65("poke", "340", "00")
     m65("prg", "-r", prg)
     for _ in range(120):
@@ -134,6 +145,8 @@ def main():
     for i, (name, clk, nbytes, n) in enumerate(u.timed):
         us = span(i + 2) - base - per * nbytes
         print("  %-34s %10d %10.1f %10.0f %+7.2f%%" % (name, clk, us, us * 40.5, 100 * (us * 40.5 / clk - 1)))
+    if on_xemu:
+        xemu.stop_mine()
     return 1 if bad else 0
 
 

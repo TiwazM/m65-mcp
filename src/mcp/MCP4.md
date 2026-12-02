@@ -5,8 +5,9 @@
 > 2026-12-02 (below). Stage 0 ran three workloads on the reference model
 > with the hardware's clocks ("Stage 0"). Stage 1 is the VHDL for the
 > memory, the pointers and the loops ("Stage 1"): bit-exact against the
-> model in nvc and on a MEGA65 R6, in a core that meets timing. [`REFERENCE.md`](REFERENCE.md) still
-> describes MCP-3, the unit the released core has.
+> model in nvc and on a MEGA65 R6, in a core that meets timing.
+> [`REFERENCE.md`](REFERENCE.md) has it as section 15, and Xemu's unit
+> does it clock for clock.
 
 Specification, 2026-12-02, on Tiwaz's question whether MCP-4 could be a 2D
 physics accelerator, for rigid and soft bodies, with this list:
@@ -646,8 +647,16 @@ Checked on 2026-12-02 in the routed design of the v1.2 core
 
 As for MCP-1 to MCP-3:
 
-- **The model** has the commands (done). Xemu's `mcp` branch has not: its
-  copy of the model and its unit's clocks are still MCP-3's.
+- **The model** has the commands (done).
+- **Xemu** (its `mcp` branch, commit 3edc5b6a): the synced model, and the
+  unit's clocks for the new commands. Its own checker sets the unit
+  beside the VHDL: 228 timed programs (47 of them MCP-4's) at the
+  hardware's clocks a pass, MSTATUS idle in the hardware's clock after 99
+  kinds of command at 24 delays, and three random scripts with every one
+  of 2,622 waits ending in the hardware's clock. In Xemu itself: the
+  board test's three scripts (89,474 reads), the particle scene's 40
+  frames (the state identical, the times the board's to about 1%), the
+  SDK's examples, the vertex program test and ROOM.
 - **Random scripts, planted bugs, the workloads' programs in simulation:**
   done for stage 1 ("Stage 1").
 - **The board:** random scripts, the particle scene's state after 40
@@ -657,9 +666,11 @@ As for MCP-1 to MCP-3:
 
 0. **On the host: done.**
 1. **Pointers, the memory in place, loops: built, checked in simulation
-   and on the board, in a core that meets timing.** Left:
-   `REFERENCE.md` and Xemu (`mcp.inc` has the new names already), and a
-   core for a flash slot.
+   and on the board, in a core that meets timing; in the reference
+   (section 15), in `mcp.inc`, in an SDK example (`sdk/state.asm`, run on
+   the board and in Xemu) and in Xemu.** Left: a core for a flash slot,
+   and a first real program on the MEGA65, with the 45GS02 finding the
+   pairs.
 2. **Fields:** nothing new in hardware is known to be wanted. Workload 3
    on the board, at 64 x 64.
 3. **The cell unit:** its table, its random bits, its walk through the

@@ -57,6 +57,7 @@
 static mcp_state mcp;
 static uint64_t t_free, rdy_f[16], rdy_cond, rdy_mint, it_free, st_free, busy_end;
 static uint64_t rdy_p[5], st_last;
+static uint8_t landed_f[16];           /* this F register's value came from a memory: in the register itself from rdy_f on */
 static int lat_load = LAT_LOAD;       /* k_lat(): to see what another register on the read path costs */
 static uint64_t n_cmd, n_pass, n_load, n_store, n_iter, w_reg, w_iter, w_mem;
 
@@ -66,6 +67,7 @@ struct cost_st {
     uint16_t need, wr;
     uint8_t settled, need_cond, need_mint, need_all, wr_cond, wr_mint, iter, lat, seq, store;
     uint8_t need_p, wr_p, lat_p, load;      /* MCP-4: pointers (bit k: Pk), a load */
+    uint8_t lands;                          /* what it writes into F comes from a memory */
 };
 
 static void core_cost(struct cost_st *k, int cop, int d)
@@ -161,7 +163,7 @@ static void cost_of(struct cost_st *k, const mcp_cmd *c, int in_prog)
             k->need = k->wr = BIT(d);
             k->need_p = (uint8_t)(2 << (u & 3));
             k->lat = (uint8_t)((u >> 2) < 2 ? lat_load : lat_load + LAT_LOAD_INT - LAT_LOAD);
-            k->load = 1;
+            k->load = k->lands = 1;
             break;
         case MCPW_EOUT:
             k->need = BIT(d); k->store = 1;
@@ -179,7 +181,7 @@ static void cost_of(struct cost_st *k, const mcp_cmd *c, int in_prog)
             }
             break;
         case MCPW_VINW:
-            k->need = k->wr = BIT(d); k->lat = LAT_VINW;
+            k->need = k->wr = BIT(d); k->lat = LAT_VINW; k->lands = 1;
             break;
         default: break;
         }
@@ -218,7 +220,7 @@ static uint64_t clock_for(const struct cost_st *k, uint64_t t)
     uint64_t t0 = t, a = t;
     uint16_t need = k->need_all ? ALL_F : k->need;
     for (int r = 0; need; r++, need >>= 1)
-        if (need & 1) a = max64(a, rdy_f[r] + k->settled);
+        if (need & 1) a = max64(a, rdy_f[r] + (k->settled && !landed_f[r]));
     if (k->need_cond || k->need_all) a = max64(a, rdy_cond);
     if (k->need_mint || k->need_all) a = max64(a, rdy_mint);
     if (k->need_all) a = max64(a, st_free);
@@ -243,14 +245,14 @@ static int dispatch(struct cost_st *k, const mcp_cmd *c, int in_prog, uint64_t t
     const uint64_t in = t + (k->seq ? k->seq - 1 : k->lat);
     uint16_t wr = k->wr;
     for (int r = 0; wr; r++, wr >>= 1)
-        if (wr & 1) rdy_f[r] = in;
+        if (wr & 1) { rdy_f[r] = in; landed_f[r] = k->lands; }
     if (k->wr_cond) rdy_cond = in;
     if (k->wr_mint) rdy_mint = in;
     for (int p = 1; p <= 4; p++)
         if (k->wr_p >> p & 1) rdy_p[p] = t + k->lat_p;
     if (k->iter) it_free = t + k->lat;
     t_free = t + (k->seq ? k->seq : 1);
-    busy_end = max64(busy_end, in + 1);
+    busy_end = max64(busy_end, in + !k->lands);
     if (k->store) {
         const uint64_t last = k->seq ? t_free - 2 : t;
         st_free = max64(st_free, last + LAT_STORE);
@@ -311,6 +313,7 @@ void k_reset(int sbits)
     mcp_reset(&mcp);
     memset(rdy_f, 0, sizeof rdy_f);
     memset(rdy_p, 0, sizeof rdy_p);
+    memset(landed_f, 0, sizeof landed_f);
     rdy_cond = rdy_mint = it_free = st_free = busy_end = st_last = 0;
     t_free = 1;
     n_cmd = n_pass = n_load = n_store = n_iter = w_reg = w_iter = w_mem = 0;

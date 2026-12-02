@@ -3,7 +3,7 @@
 The MEGA65 Mathematics Coprocessor.
 
 - **To use it:** [`REFERENCE.md`](REFERENCE.md), the hardware reference
-  (registers, commands, memory layout, timing), and [`sdk/`](sdk/), six
+  (registers, commands, memory layout, timing), and [`sdk/`](sdk/), seven
   examples to LOAD and RUN (scalar calculations, vectors, matrices,
   programs in the MCP's memory, what happens when a program does not
   wait, and the MCP from BASIC 65).
@@ -24,9 +24,9 @@ The MEGA65 Mathematics Coprocessor.
   Specified and measured on the host with the model
   ([`mcp4/`](mcp4/)). Its first stage (a state memory of 128 KB that
   programs read and write through pointers, loops and jumps in programs)
-  is in `mcp.vhdl`, checked in simulation and on a MEGA65 R6; no
-  released core has it, and the reference and the SDK still describe
-  MCP-3.
+  is in `mcp.vhdl`, checked in simulation and on a MEGA65 R6, and in
+  the reference (its section 15) with an SDK example. No released core
+  has it yet: v1.2 is MCP-3.
 - **What is known to be wrong:** [`ISSUES.md`](ISSUES.md).
 
 MCP-1 is built and checked in simulation and on a MEGA65 R6 (board test:

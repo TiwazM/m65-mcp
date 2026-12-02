@@ -12,7 +12,7 @@ MCP          = $0ffdf000
 MCP_CTRLPAGE = MCP + $100       ; a pointer here reaches the next ones with Z = offset
 MCP_STATUS   = $00              ; (offsets from MCP_CTRLPAGE)
 MCP_ID       = $01              ;   reads $4D
-MCP_VER      = $02              ;   reads $03 (MCP-3)
+MCP_VER      = $02              ;   reads $04 (MCP-4's first stage), $03 on a core with MCP-3
 MCP_QLEN     = $03
 MCP_CTRL     = $04              ;   bits 0-1 rounding: MCP_RN, MCP_RD, MCP_RU, MCP_RZ
 MCP_FLAGS    = $05
