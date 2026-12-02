@@ -1889,15 +1889,18 @@ seq_add:
 ; had its time: the new one is let in.
 !zone
 tcp_nobody:
-        lda rflags
+        lda rxb+36              ; for port 80: a browser, which is told to wait, not turned away
+        bne +
+        lda rxb+37
+        cmp #80
+        lbeq http_nobody
++       lda rflags
         and #F_SYN|F_ACK|F_RST
         cmp #F_SYN
         bne tcp_refuse
         lda rxb+36
         bne tcp_refuse
         lda rxb+37
-        cmp #80
-        lbeq http_next
         cmp #21
         bne tcp_refuse
         lda conns+c_state
@@ -2491,10 +2494,15 @@ tcp_out:
         ora #CF_FINOUT|CF_FINEVER
         sta conns+c_flags,x
         jsr tcp_arm
-.tail   jsr in_flight           ; the timer, as long as something is out
+.tail   jsr in_flight           ; the timer, as long as something is out: data,
         lda ad
         ora ad+1
         beq +
+        jsr tcp_arm
++       lda conns+c_flags,x     ; or our FIN, which may have gone out with the last of the data
+        and #CF_FINOUT|CF_FINACK
+        cmp #CF_FINOUT
+        bne +
         jsr tcp_arm
 +       lda conns+c_flags,x
         and #CF_ACK
@@ -2841,17 +2849,14 @@ xfer_poll:
         cmp #3
         bne .list
         jsr file_step           ; a file: sector by sector, as the card gives them
-        lda xdone
+        lda xdone               ; (all of it in the buffer: our FIN follows its last byte at once)
         lbeq .rts
-        lda conns+CONN+c_txlen
-        ora conns+CONN+c_txlen+1
-        lbne .rts
         bra .close
-.list   lda conns+CONN+c_txlen  ; a listing: the buffer again whenever it is empty
+.list   lda xdone
+        bne .close
+        lda conns+CONN+c_txlen  ; a listing: the buffer again whenever it is empty
         ora conns+CONN+c_txlen+1
         lbne .rts
-        lda xdone
-        bne .close
         jsr fill
         lda conns+CONN+c_txlen
         ora conns+CONN+c_txlen+1

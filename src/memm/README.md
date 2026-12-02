@@ -208,8 +208,8 @@ The same server answers a browser at `http://` and its address, with a
 page for every directory: its directories and files as links, a file's
 length beside it. A click on a file fetches it. Started with `FTPW`, the
 page also has a button to choose files and takes files dropped on it,
-which it stores in the directory shown, one after the other, and a
-delete button beside every file. With a password in `FTPD.CFG` the
+which it stores in the directory shown, one after the other, saying how
+far each one is in percent, and a delete button beside every file. With a password in `FTPD.CFG` the
 browser asks for the name and password.
 
 | the browser asks | |
@@ -222,13 +222,18 @@ browser asks for the name and password.
 So `curl -T GAME.D81 http://192.168.1.65/` stores a file too, and
 `curl -X DELETE` deletes one. What to know:
 
-- **One connection at a time**, and every answer ends with it closed. A
-  browser copes with that; several files are stored one after the other.
-- **Not while FTP transfers**: the browser's connection uses the place of
-  FTP's data connection. From an FTP client's `PASV` to the end of its
-  transfer, and for as long as it stays connected after a `PASV` without
-  one, a browser gets no answer; and while a browser is served, an FTP
-  command waits.
+- **One transfer at a time**, and every answer ends with its connection
+  closed. A browser that asks while a file is on its way, its own or
+  someone else's, gets a short page that says so and asks again by itself
+  every two seconds; a click on a file then starts the download when the
+  other transfer is done. While the page stores files it holds clicks on
+  its own links back, with a word why: following one would break the
+  upload off.
+- **Not while FTP transfers** either: the browser's connection uses the
+  place of FTP's data connection. From an FTP client's `PASV` to the end
+  of its transfer, and for as long as it stays connected after a `PASV`
+  without one, a browser gets that same page; and while a browser is
+  served, an FTP command waits.
 - **HTTP, not HTTPS**: the name and password go over the network as they
   are, as FTP's do.
 - The page's storing and deleting needs the browser's JavaScript.
@@ -376,7 +381,7 @@ What to know about it:
 ### Its test
 
 `python3 -I src/memm/ftptest.py` runs the server in Xemu against a real
-TCP and real clients: 236 checks, all passing on 2026-12-03.
+TCP and real clients: 240 checks, all passing on 2026-12-03.
 
 - The other end of the cable is a Linux in a Docker container
   (`tools/ftpnet`): its kernel's TCP, `dnsmasq` as the DHCP server, and
@@ -481,6 +486,23 @@ walk of its whole FAT gave, before and after. The stored disk image
 mounted and listed its directory. Not done there: a full or fragmented
 card, a directory that needs another cluster checked as such, lost
 frames, and a check of the card in another computer.
+
+The web side and the settings on a MEGA65 (2026-12-03): the same R6 and
+internal card. A browser on the Mac showed the page of the card's first
+directory (106 entries, in half a second), stored a file of 1.5 MB with
+the page's script and fetched it back the same (about 500 KB a second up,
+600 down), stored and deleted with the page's own functions; `curl`
+stored and fetched a disk image and was refused the mounted one. With an
+`FTPD.CFG` put on the card, 12 checks: nothing by FTP or for a browser
+without the name and password, everything with them, and the settings
+deleted again by the client that had logged in. The 29 checks of FTP's
+writing passed again on this build, and the second reader found the card
+as before, to the cluster. Not done there: a client from another network.
+Later that day, from the card the machine is used with: a file of 6 MB
+stored by the page showed 81 steps of its percentage in 10.8 seconds;
+ten pages in a row, and four times a file stored and at once the page
+and the file fetched, all answered; a request during an upload got the
+page that says wait, and the upload went on to its end.
 
 Seen once each and not explained: on the very first try the client's
 connection failed with "no route to host" right after the pings, and in

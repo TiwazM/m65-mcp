@@ -7,7 +7,7 @@
 ;   DELETE /a/file          the file is deleted (FTPW only)
 ;
 ; The page has a script that stores the files chosen or dropped on it with
-; PUT, one after the other, and deletes with DELETE. With a password in
+; PUT, one after the other, saying how far each one is, and deletes with DELETE. With a password in
 ; FTPD.CFG the browser is asked for it (HTTP's "Basic" way: the name and
 ; password go over the network as they are, as FTP's do).
 ;
@@ -68,30 +68,34 @@ http_new:
         sta h_since+1
         rts
 
-; a browser's next connection comes (tcp_in found nobody for it) while the
-; one before is still being closed, or the place does not listen again yet:
-; if the last answer is out and acknowledged, the new one gets the place
+; a segment for port 80 that is no connection's (tcp_in found nobody for it)
+http_nobody:
+        lda rflags
+        and #F_SYN|F_ACK|F_RST
+        cmp #F_SYN
+        bne http_busy
+; a browser's next connection comes while the one before is still being
+; closed, or the place does not listen again yet: if the last answer is out,
+; with our FIN, the new one gets the place
 http_next:
         lda pasv
-        lbne tcp_refuse
+        bne http_busy
         lda xfer                ; (a transfer that only waits for its connection to close is over)
         beq +
         cmp #3
-        lbcc tcp_refuse
+        bcc http_busy
         lda h_on
-        lbeq tcp_refuse
+        beq http_busy
 +       lda conns+CONN+c_state
         beq +
         cmp #3
-        lbne tcp_refuse
+        bne http_busy
         lda h_on
-        lbeq tcp_refuse
-        lda conns+CONN+c_flags
-        and #CF_CLOSE
-        lbeq tcp_refuse
-        lda conns+CONN+c_txlen
-        ora conns+CONN+c_txlen+1
-        lbne tcp_refuse
+        beq http_busy
+        lda conns+CONN+c_flags  ; (all of the answer is sent, and our FIN after it)
+        and #CF_CLOSE|CF_FINOUT
+        cmp #CF_CLOSE|CF_FINOUT
+        bne http_busy
         lda #CONN
         sta cx
         jsr tcp_drop
@@ -107,6 +111,106 @@ http_next:
         stx cx
         jmp tcp_listen
 
+; the place is taken, by a browser's transfer or by FTP's: a browser that
+; comes meanwhile is not turned away but told to come again, with a page
+; that asks again by itself. That takes no connection: every segment of
+; such a browser is answered for itself. Its SYN gets ours; its request gets
+; the page and our FIN in one segment; its FIN gets an acknowledgement.
+!zone
+http_busy:
+        lda rflags
+        and #F_RST
+        bne .rts
+        lda rflags
+        and #F_SYN|F_FIN
+        ora paylen
+        ora paylen+1
+        bne +
+.rts    rts                     ; (a mere acknowledgement)
++       jsr reply_addr
+        lda rxb+36
+        sta txb+34
+        lda rxb+37
+        sta txb+35
+        lda rxb+34
+        sta txb+36
+        lda rxb+35
+        sta txb+37
+        ldx #3                  ; our number: the one it acknowledges (a SYN acknowledges none);
+-       lda rxb+42,x            ; what we acknowledge: its number, and what it sent
+        sta txb+38,x
+        lda rxb+38,x
+        sta txb+42,x
+        dex
+        bpl -
+        lda rflags
+        and #F_ACK
+        bne +
+        sta txb+38
+        sta txb+39
+        sta txb+40
+        sta txb+41
++       lda paylen
+        sta ad
+        lda paylen+1
+        sta ad+1
+        lda rflags
+        and #F_SYN
+        beq +
+        inw ad
++       lda rflags
+        and #F_FIN
+        beq +
+        inw ad
++       clc
+        lda txb+45
+        adc ad
+        sta txb+45
+        lda txb+44
+        adc ad+1
+        sta txb+44
+        lda txb+43
+        adc #0
+        sta txb+43
+        lda txb+42
+        adc #0
+        sta txb+42
+        lda #$50
+        sta txb+46
+        lda #4
+        sta txb+48
+        lda #0
+        sta txb+49
+        sta txb+52
+        sta txb+53
+        sta tcplen+1
+        lda #20
+        sta tcplen
+        lda rflags
+        and #F_SYN
+        beq +
+        lda #F_SYN|F_ACK
+        bra .send
++       lda paylen
+        ora paylen+1
+        bne +
+        lda #F_ACK              ; (its FIN)
+        bra .send
++       ldy #0                  ; its request: the page
+-       lda h_wait,y
+        beq +
+        sta txb+54,y
+        iny
+        bne -
++       tya
+        clc
+        adc #20
+        sta tcplen
+        lda #F_ACK|F_PSH|F_FIN
+.send   sta txb+47
+        jmp tcp_finish
+
+!zone
 ; between frames: the place listens for a browser when nobody needs it, and a
 ; browser's request is carried out
 http_poll:
@@ -115,7 +219,7 @@ http_poll:
         lda pasv
         ora xfer
         ora conns+CONN+c_state
-        bne .rts
+        lbne .rts
         ldx #CONN
         lda #0
         ldy #80
@@ -137,10 +241,10 @@ http_poll:
         lda ticks+1
         sbc h_since+1
         cmp #>300
-        bcc .rts
+        lbcc .rts
         bne .slow
         cpx #<300
-        bcc .rts
+        lbcc .rts
 .slow   lda #CONN
         sta cx
         jmp tcp_abort
@@ -1098,14 +1202,26 @@ h_row4: !text "<td><button onclick=d(this)>delete</button>", 0
 h_bottom:
         !text "</table>", 13, 10, 0
 h_script:
-        !text "<script>var f=document.getElementById('f'),s=document.getElementById('s');"
-        !text "async function u(l){for(const x of l){s.textContent='sending '+x.name;"
-        !text "var r=await fetch(encodeURIComponent(x.name),{method:'PUT',body:x});"
-        !text "if(!r.ok){alert(x.name+': '+await r.text());break}}location.reload()}"
+        !text "<script>var f=document.getElementById('f'),s=document.getElementById('s'),b=0;"
+        !text "function p(x,i,n){return new Promise(function(ok,no){var r=new XMLHttpRequest(),"
+        !text "w=x.name+(n>1?' ('+(i+1)+' of '+n+')':'')+': ';s.textContent=w+'0%';"
+        !text "r.open('PUT',encodeURIComponent(x.name));"
+        !text "r.upload.onprogress=function(e){var c=Math.floor(100*e.loaded/e.total);"
+        !text "s.textContent=w+(c<100?c+'%':'writing the last of it')};"
+        !text "r.onload=function(){r.status<300?ok():no(r.responseText)};"
+        !text "r.onerror=function(){no('the connection broke')};r.send(x)})}"
+        !text "async function u(l){if(b)return;b=1;for(var i=0;i<l.length;i++){"
+        !text "try{await p(l[i],i,l.length)}catch(e){alert(l[i].name+': '+e);break}}b=0;location.reload()}"
+        !text "addEventListener('click',function(e){if(b&&e.target.closest('a,button')){e.preventDefault();"
+        !text "e.stopPropagation();alert('One thing at a time: a file is still being stored.')}},true);"
+        !text "onbeforeunload=function(){if(b)return 1};"
         !text "f.onchange=()=>u(f.files);document.ondragover=e=>e.preventDefault();"
         !text "document.ondrop=e=>{e.preventDefault();u(e.dataTransfer.files)};"
         !text "function d(b){var a=b.parentNode.parentNode.querySelector('a');"
         !text "if(confirm('Delete '+a.textContent+'?'))fetch(a.href,{method:'DELETE'})"
         !text ".then(r=>r.ok?location.reload():r.text().then(alert))}</script>", 13, 10, 0
+h_wait: !text "HTTP/1.0 503 Busy", 13, 10, "Content-Type: text/html", 13, 10, "Retry-After: 2", 13, 10
+        !text "Connection: close", 13, 10, 13, 10, "<meta http-equiv=refresh content=2>"
+        !text "<p>The MEGA65 is busy with another transfer. This page asks again by itself.", 13, 10, 0
 h_amp:  !text "&amp;", 0
 h_lt:   !text "&lt;", 0
