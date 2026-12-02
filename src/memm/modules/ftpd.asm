@@ -31,14 +31,16 @@
 ;   when the card has answered, and the card is what a download waits for.
 ;   The server asks the card for a sector and goes on sending while it
 ;   reads; the FAT tells it where the file goes on. The sectors go into a
-;   send buffer of 32 KB, so that much can be on its way to the client.
-; - The code and the small buffers are in the 16 KB that show at $4000
-;   when the module is called, with a base page of its own. The 32 KB
-;   buffer follows them in the extended memory and never shows there: the
-;   DMA copies into and out of it, as it does from and to the Ethernet
-;   controller. Hyppo reads the low 32K as it is mapped when it is called,
-;   so the page it is given for a directory entry can be one of the
-;   module's.
+;   send buffer of 15 KB, so that much can be on its way to the client.
+; - The module is 48 KB. Its first 16 KB show at $4000 when it is called;
+;   the server then maps the next 16 KB to $8000 itself, for the rest of
+;   its code, its small buffers and a base page of its own, and puts the
+;   KERNAL back at $E000 only to print. The last 16 KB never show: they
+;   are the file buffer, which the DMA copies into and out of, as it does
+;   from and to the Ethernet controller, and at their very end the
+;   interrupt vectors the processor finds while the KERNAL is away.
+;   Hyppo reads the low 32K as it is mapped when it is called, so the
+;   page it is given for a directory entry is one below $8000.
 
 !cpu m65
 !source "memm.inc"
@@ -66,9 +68,9 @@ A_VOLUME        = $08
 A_DIR           = $10
 
 ; --- the memory after the code: BSS on -----------------------------------------
-BSS             = $6400
+BSS             = $9000
 bp              = BSS           ; our base page
-dirent          = BSS + $100    ; a directory entry from Hyppo (it wants a page)
+wvars           = BSS + $100    ; the variables of the writing side (ftpdw.asm)
 line            = BSS + $200    ; the command line being received
 cwd             = BSS + $300    ; the client's directory: "" the root, or "/A/B"
 npath           = BSS + $400    ; a path made of cwd and a command's argument
@@ -78,10 +80,16 @@ rxb             = BSS + $800    ; a received frame, up to 1536 bytes
 txb             = BSS + $e00    ; a frame to send
 dbuf            = BSS + $1400   ; the data connection's send buffer for a listing
 DBUF_SIZE       = 2048
-FBUF            = BSS + $1c00   ; and for a file: beyond the window, the DMA's to reach
-FBUF_SIZE       = $8000
-bss_end         = FBUF + FBUF_SIZE
-!if FBUF != MEMM_WINDOW + $4000 { !error "the small buffers end where the window ends" }
+secbuf          = BSS + $1c00   ; a sector of a directory, or another one of the card
+fatbuf          = BSS + $1e00   ; a sector of the FAT
+lname           = BSS + $2000   ; a long name, as its entries give it
+wname           = BSS + $2100   ; the name a command is about
+pieces          = BSS + $2200   ; a new file's pieces: first cluster, number of clusters
+near_end        = BSS + $2300
+FBUF            = MEMM_WINDOW + $8000   ; and for a file: where nothing shows, the DMA's to reach
+FBUF_SIZE       = $3e00
+bss_end         = MEMM_WINDOW + $c000   ; (its last six bytes show as $FFFA-$FFFF: the vectors)
+!if near_end > MEMM_WINDOW + $8000 { !error "the small buffers end where the file buffer starts" }
 
 ; --- the base page -----------------------------------------------------------------
 ptr             = $02           ; 4: a 32-bit address
@@ -171,7 +179,6 @@ IDLE_MINUTES    = 5             ; a silent client is dropped
         !set va = va + .size
 }
         +v ~conns, 2 * CONN
-        +v ~exit_sp, 1
         +v ~disk, 1
         +v ~rasmsb, 1
         +v ~ticks, 2
@@ -210,8 +217,6 @@ IDLE_MINUTES    = 5             ; a silent client is dropped
         +v ~xwait, 2
         +v ~remaining, 4
         +v ~digits, 10
-        +v ~modhi, 1            ; where the module is: $60000 + 256 * its page, the middle
-        +v ~modbank, 1          ; and the top byte of that
         +v ~dl, 18              ; a job for the DMA
         +v ~dlat, 3             ; and where that list is
         +v ~hold, 1             ; more of the file is coming: only whole segments yet
@@ -238,12 +243,121 @@ IDLE_MINUTES    = 5             ; a silent client is dropped
         jmp e_run               ; 1: the server, until a key is pressed
 
 e_version:
-        lda #1
+        lda #2
         rts
 
+exit_sp:
+        !byte 0
+mode:   !byte 0                 ; what the caller asked for in A: 0 read-only, 1 writing too
+bufsel: !byte 0                 ; bit 7 of $D689 as we found it
+modhi:  !byte 0                 ; where the module is: $60000 + 256 * its page, the middle
+modbank:                        ; and the top byte of that
+        !byte 0
+map_a:  !byte 0                 ; the map that shows it: A (and Y), X, Z for MAP
+map_x:  !byte 0
+map_z:  !byte 0
+
+; an interrupt while the KERNAL is away (RESTORE; the others are off): nothing
+int_none:
+        rti
+
+; the module's second 16 KB at $8000, and its last 8 KB at $E000 for the vectors
+!zone
+map_mine:
+        lda map_a
+        ldx map_x
+        ldy map_a
+        ldz map_z
+        map
+        eom
+        ldz #0
+        rts
+
+; the upper half as it was when we were called: the KERNAL at $E000
+map_home:
+        lda map_a
+        ldx map_x
+        ldy #MEMM_HOME_Y
+        ldz #MEMM_HOME_Z
+        map
+        eom
+        ldz #0
+        rts
+
+        !align 255, 0
+dirent: !fill 256, 0            ; a directory entry from Hyppo: it wants a page below $7F00
+
 ; --- the server -------------------------------------------------------------------------
-e_run:  tsx
-        stx exit_sp_early
+e_run:  sta mode
+        tsx
+        stx exit_sp
+        ldx #3                  ; four bytes of the system's base page lent for a 32-bit
+-       lda $fb,x               ; address: MEMM's directory at $60010 has our first page
+        pha
+        dex
+        bpl -
+        lda #$10
+        sta $fb
+        lda #$00
+        sta $fc
+        sta $fe
+        lda #$06
+        sta $fd
+        ldx #15
+.entry  ldz #0
+        ldy #0
+-       lda [$fb],z
+        cmp MEMM_WINDOW+6,y
+        bne .next
+        inz
+        iny
+        cpy #8
+        bne -
+        lda [$fb],z
+        sta modhi
+        inz
+        lda [$fb],z
+        sta modbank
+        bra +
+.next   clc
+        lda $fb
+        adc #16
+        sta $fb
+        dex
+        bne .entry
++       ldz #0
+        ldx #0
+-       pla
+        sta $fb,x
+        inx
+        cpx #4
+        bne -
+        clc                     ; $4000 is our first byte: an offset of $5C000 + 256 * the page
+        lda modhi
+        adc #$c0
+        sta map_a
+        lda modbank
+        adc #$05
+        and #$0f
+        pha
+        ora #$c0                ; ($4000-$7FFF)
+        sta map_x
+        pla
+        ora #$b0                ; ($8000-$BFFF and $E000-$FFFF)
+        sta map_z
+        clc
+        lda modbank
+        adc #$06
+        sta modbank
+        jsr map_mine
+        lda #<int_none
+        sta $fffa
+        sta $fffc
+        sta $fffe
+        lda #>int_none
+        sta $fffb
+        sta $fffd
+        sta $ffff
         lda #>bp
         tab
         ldx #0
@@ -252,22 +366,30 @@ e_run:  tsx
         sta vars,x
         inx
         bne -
-        lda exit_sp_early
-        sta exit_sp
         lda #$47                ; the MEGA65's registers
         sta $d02f
         lda #$53
         sta $d02f
+        lda $d689
+        and #$80
+        sta bufsel
 -       lda $d610               ; keys typed before
         beq +
         sta $d610
         bra -
 +       lda #$ff
         sta xfd
-        jsr find_self
+        jsr dma_init
         ldx #<t_banner
         ldy #>t_banner
         jsr print
+        ldx #<t_ro
+        ldy #>t_ro
+        lda mode
+        beq +
+        ldx #<t_rw
+        ldy #>t_rw
++       jsr print
         lda #H_GETDRIVE
         jsr hyppo
         sta disk
@@ -306,14 +428,17 @@ stop:   jsr source_close
         ldx #<t_stopped
         ldy #>t_stopped
         jsr print
-        lda #0
+        jsr sd_idle
+        lda bufsel              ; the sector buffer's address as BASIC had it
+        bne +
+        lda #$80
+        trb $d689
++       lda #0
         tab
-        ldz #0
+        jsr map_home
         ldx exit_sp
         txs
         rts
-exit_sp_early:
-        !byte 0
 
 ; a frame of the display has passed: the clock, and the connections' timers
 tick:   lda $d011
@@ -360,43 +485,10 @@ hyppo:  pha
         clv
         rts
 
-; where the module is in memory, from MEMM's directory at $60010: the entry
-; with our name has our first page
+; the DMA's list: a copy, the megabytes and addresses to fill in
 !zone
-find_self:
-        lda #$10
-        sta ptr
-        lda #$00
-        sta ptr+1
-        sta ptr+3
-        lda #$06
-        sta ptr+2
-        ldx #15
-.entry  ldz #0
-        ldy #0
--       lda [ptr],z
-        cmp MEMM_WINDOW+6,y
-        bne .next
-        inz
-        iny
-        cpy #8
-        bne -
-        lda [ptr],z
-        sta modhi
-        inz
-        lda [ptr],z
-        clc
-        adc #$06
-        sta modbank
-        bra +
-.next   clc
-        lda ptr
-        adc #16
-        sta ptr
-        dex
-        bne .entry
-+       ldz #0
-        ldx #17                 ; the DMA's list: a copy, the megabytes and addresses to fill in
+dma_init:
+        ldx #17
 -       lda .list,x
         sta dl,x
         dex
@@ -500,8 +592,11 @@ ddst_far:
         sta dl+3
         rts
 
-; the source: the SD card's sector buffer, $FFD6E00
+; the source: the SD card's sector buffer, $FFD6E00 (which shows the floppy
+; controller's buffer instead unless bit 7 of $D689 is set: BASIC clears it)
 dsrc_sd:
+        lda #$80
+        tsb $d689
         lda #$00
         sta dl+9
         lda #$6e
@@ -543,9 +638,10 @@ chrout: phx
 +       pha
         lda #0
         tab
-        ldz #0
+        jsr map_home
         pla
         jsr CHROUT
+        jsr map_mine
         lda #>bp
         tab
         plz
@@ -688,7 +784,9 @@ far_eth:
         lda #$e8
         bra +
 ; ptr = the SD card's sector buffer, $FFD6E00
-far_sd: lda #$00
+far_sd: lda #$80
+        tsb $d689
+        lda #$00
         sta ptr
         lda #$6e
 +       sta ptr+1
@@ -2088,6 +2186,14 @@ tcp_head:
         beq +
         lda #0                  ; and none while one waits to be done
 +       sta txb+48
+        cpx #0
+        beq +
+        lda rx_on               ; for an upload: the room in the file buffer
+        beq +
+        jsr store_window
+        sta txb+48
+        sty txb+49
++
         lda conns+c_rmac,x
         sta dmac
         lda conns+c_rmac+1,x
@@ -2447,6 +2553,7 @@ session_reset:
         sta line_ready
         sta linelen
         sta xfer
+        sta rx_on
         sta cwd
         sta idle
         sta idle+1
@@ -2477,12 +2584,14 @@ source_close:
 
 ; data of a segment in sequence: how much of it do we take? (ad)
 app_accept:
-        lda paylen              ; on the data connection nothing is expected: taken, and dropped
+        lda paylen              ; on the data connection, when nothing is expected: taken, and dropped
         sta ad
         lda paylen+1
         sta ad+1
         lda cx
         beq +
+        lda rx_on               ; an upload: into the file buffer, as much as it has room for
+        lbne store_take
         rts
 +       lda payptr              ; on the control connection: up to the end of a line, and
         sta src                 ; nothing while a line waits to be done
@@ -2626,41 +2735,55 @@ xfer_poll:
         sta cx
         jsr tcp_abort
         lda #2
-        bra .last
+        lbra .last
 .go     lda #2
         sta xfer
 .rts    rts
 .not1   cmp #2
-        bne .not2
-        lda conns+CONN+c_state  ; sending
+        lbne .not2
+        lda conns+CONN+c_state  ; sending, or receiving
         cmp #3
-        bne .broken
-        lda conns+CONN+c_flags
+        lbne .broken
+        lda xkind
+        cmp #4
+        bne .send
+        jsr store_step          ; an upload: sector by sector to the card, until the client
+        lda xerr                ; has closed the connection and all is written
+        bne +
+        lda xdone
+        lbeq .rts
+        lbra .close
++       lda #CONN               ; it cannot go on: the client hears it at once
+        sta cx
+        jsr tcp_abort
+        lda xerr
+        lbra .last
+.send   lda conns+CONN+c_flags
         and #CF_FINGOT
-        bne .cut
+        lbne .cut
         lda xkind
         cmp #3
         bne .list
         jsr file_step           ; a file: sector by sector, as the card gives them
         lda xdone
-        beq .rts
+        lbeq .rts
         lda conns+CONN+c_txlen
         ora conns+CONN+c_txlen+1
-        bne .rts
-        bra +
+        lbne .rts
+        bra .close
 .list   lda conns+CONN+c_txlen  ; a listing: the buffer again whenever it is empty
         ora conns+CONN+c_txlen+1
-        bne .rts
+        lbne .rts
         lda xdone
-        bne +
+        bne .close
         jsr fill
         lda conns+CONN+c_txlen
         ora conns+CONN+c_txlen+1
-        beq .rts
+        lbeq .rts
         lda #CONN
         sta cx
         jmp tcp_out
-+       lda #0
+.close  lda #0
         sta hold
         lda conns+CONN+c_flags  ; all of it: our FIN
         ora #CF_CLOSE
@@ -2675,20 +2798,19 @@ xfer_poll:
         jsr tcp_abort
 .broken lda #1
 .last   sta xfinal
+        lda #0
+        sta rx_on
         lda #4
         sta xfer
         rts
 .not2   cmp #3
         bne .not3
         lda conns+CONN+c_state  ; closing: until it is closed both ways
-        bne .rts
+        lbne .rts
         lda conns+CONN+c_flags
         and #CF_ABORT
         bne .broken
-        lda #0
-        ldx xerr
-        beq .last
-        lda #3
+        lda xerr                ; (0: all went well)
         bra .last
 .not3   lda conns+c_txlen       ; the last word, when the control connection is free for it
         ora conns+c_txlen+1
@@ -2704,7 +2826,7 @@ xfer_poll:
         lda .final,x
         tax
         jmp reply
-.final  !word r_done, r_cut, r_nodata, r_readerr
+.final  !word r_done, r_cut, r_nodata, r_readerr, r_writeerr, r_full, r_pieces
 
 ; the data connection's buffer filled with the next lines of a listing
 !zone
@@ -2934,13 +3056,13 @@ cmdtab: !text "USER"
         !text "EPRT"
         !word c_port
         !text "STOR"
-        !word c_readonly
+        !word c_stor
         !text "APPE"
         !word c_readonly
         !text "STOU"
         !word c_readonly
         !text "DELE"
-        !word c_readonly
+        !word c_dele
         !text "MKD "
         !word c_readonly
         !text "XMKD"
@@ -3313,6 +3435,7 @@ fs_mount:
 -       lda [ptr],z
         sta lba,x
         sta fs_fat,x
+        sta fs_part,x
         inz
         inx
         cpx #4
@@ -3373,7 +3496,76 @@ fs_mount:
         bne -
         dec t0
         bne .fats
-        ldz #0
+        clc                     ; for writing: where the partition ends,
+        ldz #32
+        ldx #0
+        ldy #4
+-       lda [ptr],z
+        adc fs_part,x
+        sta fs_end,x
+        inz
+        inx
+        dey
+        bne -
+        ldz #36                 ; how long a FAT is and how many there are,
+        ldx #0
+-       lda [ptr],z
+        sta fs_fatsz,x
+        inz
+        inx
+        cpx #4
+        bne -
+        ldz #16
+        lda [ptr],z
+        sta fs_nfats
+        ldz #44                 ; where the root directory starts,
+        ldx #0
+-       lda [ptr],z
+        sta fs_root,x
+        inz
+        inx
+        cpx #4
+        bne -
+        clc                     ; the sector with the count of free clusters,
+        ldz #48
+        lda [ptr],z
+        adc fs_part
+        sta fs_info
+        inz
+        lda [ptr],z
+        adc fs_part+1
+        sta fs_info+1
+        lda fs_part+2
+        adc #0
+        sta fs_info+2
+        lda fs_part+3
+        adc #0
+        sta fs_info+3
+        sec                     ; and the last cluster: the sectors after the FATs, in clusters
+        ldx #0
+        ldy #4
+-       lda fs_end,x
+        sbc fs_data,x
+        sta fs_maxcl,x
+        inx
+        dey
+        bne -
+        ldx fs_shift
+        beq +
+-       lsr fs_maxcl+3
+        ror fs_maxcl+2
+        ror fs_maxcl+1
+        ror fs_maxcl
+        dex
+        bne -
++       inc fs_maxcl            ; (the first one is cluster 2)
+        bne +
+        inc fs_maxcl+1
+        bne +
+        inc fs_maxcl+2
+        bne +
+        inc fs_maxcl+3
++       ldz #0
         lda fs_spc
         lbeq .bad
         lda #1
@@ -3644,15 +3836,25 @@ file_step:
         lda #1                  ; all of it is in the buffer
         sta xdone
         bra .last
-+       lda conns+CONN+c_txlen+1
-        cmp #>(FBUF_SIZE - 256)
-        bcc +
++       jsr .room
+        bcc .ask
+        lda conns+CONN+c_txack  ; the buffer is full: what is acknowledged makes room
+        ora conns+CONN+c_txack+1
+        beq .last
+        jsr buf_slide
+        jsr .room
+        bcc .ask
 .last   lda hold                ; nothing more for now: the last bytes too, a short segment
         beq .send
         lda #0
         sta hold
         bra .out
-+       lda #1
+.room   lda conns+CONN+c_txlen  ; (carry clear: a sector fits)
+        cmp #<(FBUF_SIZE - 511)
+        lda conns+CONN+c_txlen+1
+        sbc #>(FBUF_SIZE - 511)
+        rts
+.ask    lda #1
         sta hold
         ldx #3
 -       lda f_sec,x
@@ -3670,12 +3872,52 @@ file_step:
         sta cx
         jmp tcp_out
 .rts    rts
-.fail   lda #1
+.fail   lda #3
         sta xerr
+        lda #1
         sta xdone
         lda #0
         sta hold
         sta sd_busy
+        rts
+
+; what the data connection has acknowledged leaves its buffer: the rest
+; moves to the front
+!zone
+buf_slide:
+        sec
+        lda conns+CONN+c_txlen
+        sbc conns+CONN+c_txack
+        sta cnt
+        sta conns+CONN+c_txlen
+        lda conns+CONN+c_txlen+1
+        sbc conns+CONN+c_txack+1
+        sta cnt+1
+        sta conns+CONN+c_txlen+1
+        lda conns+CONN+c_txack
+        ldy conns+CONN+c_txack+1
+        jsr dsrc_far
+        lda #0
+        tay
+        jsr ddst_far
+        jsr dma_go
+        sec
+        lda conns+CONN+c_txsent
+        sbc conns+CONN+c_txack
+        sta conns+CONN+c_txsent
+        lda conns+CONN+c_txsent+1
+        sbc conns+CONN+c_txack+1
+        sta conns+CONN+c_txsent+1
+        sec
+        lda conns+CONN+c_txmax
+        sbc conns+CONN+c_txack
+        sta conns+CONN+c_txmax
+        lda conns+CONN+c_txmax+1
+        sbc conns+CONN+c_txack+1
+        sta conns+CONN+c_txmax+1
+        lda #0
+        sta conns+CONN+c_txack
+        sta conns+CONN+c_txack+1
         rts
 
 ; --- paths ---------------------------------------------------------------------------------------
@@ -3858,10 +4100,18 @@ find_part:
         clc
         rts
 
+!source "modules/ftpdw.asm"
+
 ; --- the texts -------------------------------------------------------------------------------------
 ; for the screen (capitals)
 t_banner:
-        !text "FTPD 1.0 - THE SD CARD'S FILES FOR AN FTP CLIENT (READ-ONLY)", 13, 0
+        !text "FTPD 1.1 - THE SD CARD'S FILES FOR AN FTP CLIENT", 13, 0
+t_ro:   !text "READING ONLY: NOTHING ON THE CARD CAN BE CHANGED", 13, 0
+t_rw:   !text "READING AND WRITING: A CLIENT CAN STORE AND DELETE FILES", 13, 0
+t_store:
+        !text "  STORE ", 0
+t_delete:
+        !text "  DELETE ", 0
 t_dhcp: !text "ASKING FOR AN ADDRESS (DHCP) ", 0
 t_nodhcp:
         !text 13, "NO ANSWER: IS THE CABLE IN, AND A DHCP SERVER ON THE NETWORK?", 13, 0
@@ -3887,7 +4137,7 @@ t_lsdate:
 t_crlf: !text 13, 10, 0
 ; the replies
 r_hello:
-        !text "220 MEGA65 FTP server (MEMM FTPD 1.0), read-only.", 13, 10, 0
+        !text "220 MEGA65 FTP server (MEMM FTPD 1.1).", 13, 10, 0
 r_user: !text "331 Any password will do.", 13, 10, 0
 r_pass: !text "230 Logged in.", 13, 10, 0
 r_syst: !text "215 UNIX Type: L8", 13, 10, 0
@@ -3926,6 +4176,19 @@ r_nodata:
         !text "425 Can't open data connection.", 13, 10, 0
 r_readerr:
         !text "451 Read error on the SD card.", 13, 10, 0
+r_writeerr:
+        !text "451 The SD card could not be read or written.", 13, 10, 0
+r_full: !text "552 The SD card is full.", 13, 10, 0
+r_pieces:
+        !text "552 The card's free space is in too many pieces for this file.", 13, 10, 0
+r_stor: !text "150 Ok to send data.", 13, 10, 0
+r_badname:
+        !text "553 Not a name a file can have here.", 13, 10, 0
+r_maynot:
+        !text "550 Not this one: a directory, read-only, or mounted as a disk.", 13, 10, 0
+r_deleted:
+        !text "250 Deleted.", 13, 10, 0
 
 ftpd_code_end:
 !if ftpd_code_end > BSS { !error "the code has grown into its variables: move BSS up" }
+!if map_home > MEMM_WINDOW + $100 { !error "what runs without the second half must be at the start" }

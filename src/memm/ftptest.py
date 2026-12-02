@@ -16,6 +16,8 @@ Needs Docker, and what test.py needs: the Xemu of the mcp branch of
 TiwazM/xemu_ai_agent, with -ram512 and -ethertap tcp: ($XEMU, or
 ~/Documents/GitHub/xemu-mcp's), and m65rs (MEGA65 Studio).
 """
+import importlib.util
+import json
 import os
 import random
 import re
@@ -134,6 +136,99 @@ def held(phase):
         failed.append(phase)
 
 
+def fatcheck():
+    spec = importlib.util.spec_from_file_location("fatcheck", os.path.join(HERE, "tools", "fatcheck.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def card_check(what):
+    """the card image: its file system whole, and every file the client stored there as it sent it"""
+    fc = fatcheck()
+    fat = fc.Fat(WORK + "/sd.img")
+    files, free = fat.check()
+    wrong = list(fat.errors)
+    on_card = {k.upper(): v for k, v in files.items()}
+    manifest = json.loads(docker("exec", CONTAINER, "cat", "/tmp/manifest").stdout or "{}")
+    for path, v in manifest.items():
+        if v is None:
+            if path in on_card:
+                wrong.append(f"{path} was deleted and is there")
+            continue
+        seed, size = v
+        want = open(WORK + "/ref/" + seed[4:], "rb").read() if seed.startswith("ref:") else random.Random(seed).randbytes(size)
+        if path not in on_card:
+            wrong.append(f"{path} is not there")
+        elif fat.bytes_of(*on_card[path]) != want:
+            wrong.append(f"{path} is not what was sent")
+    if "/UPLOADED.D81" in on_card and fc.pieces(fat, on_card["/UPLOADED.D81"][0]) != 1:
+        wrong.append("the disk image is in pieces")
+    if wrong:
+        print(f"FAIL {what}: the card's file system and the {len(manifest)} files a second reader finds on it:")
+        print("\n".join("    " + w for w in wrong[:12]))
+        failed.append(what)
+    else:
+        print(f"PASS {what}: the file system whole, {sum(1 for v in manifest.values() if v)} stored files as they were sent")
+
+
+def system_check(what):
+    """a third opinion on the card image: macOS's own check of a FAT file system, reading only"""
+    r = subprocess.run(["hdiutil", "attach", "-nomount", "-readonly", "-imagekey", "diskimage-class=CRawDiskImage", WORK + "/sd.img"],
+                       capture_output=True, text=True)
+    devs = [l.split() for l in r.stdout.splitlines() if l.startswith("/dev/")]
+    part = next((d[0] for d in devs if len(d) > 1 and "FAT_32" in d[1]), None)
+    if not part:
+        print(f"     ({what}: fsck_msdos not asked, the image did not attach)")
+        return
+    try:
+        r = subprocess.run(["fsck_msdos", "-n", part.replace("/dev/disk", "/dev/rdisk")], capture_output=True, text=True)
+    finally:
+        subprocess.run(["hdiutil", "detach", devs[0][0]], capture_output=True)
+    lines = [l for l in (r.stdout + r.stderr).splitlines() if not l.startswith("**") and not l.startswith("Warning:")]
+    if r.returncode or lines:
+        print(f"FAIL {what}: fsck_msdos says\n" + "\n".join("    " + l for l in (r.stdout + r.stderr).splitlines()[-12:]))
+        failed.append(what)
+    else:
+        print(f"PASS {what}: fsck_msdos finds nothing wrong")
+
+
+def tighten(holes=41):
+    """every free cluster of the card image given to a file FILLER.BIN, but for some single ones far apart"""
+    fc = fatcheck()
+    fat = fc.Fat(WORK + "/sd.img")
+    fat.check()
+    free = [c for c in range(2, fat.maxcl + 1) if fat.fat[c] == 0]
+    keep = set(free[1000::len(free) // (holes + 1)][:holes])
+    fill = [c for c in free if c not in keep]
+    table = list(struct.unpack("<%dI" % (len(fat.raw) // 4), fat.raw))
+    for a, b in zip(fill, fill[1:] + [0x0FFFFFFF]):
+        table[a] = b
+    raw = struct.pack("<%dI" % len(table), *table)
+    root, c = [], fat.root
+    while 2 <= c <= fat.maxcl:
+        root.append(c)
+        c = fat.fat[c]
+    with open(WORK + "/sd.img", "r+b") as f:
+        for k in range(fat.nfats):
+            f.seek((fat.fat0 + k * fat.fatsz) * 512)
+            f.write(raw)
+        for c in root:                  # its entry: the first free place in the root directory
+            at = (fat.data + (c - 2) * fat.spc) * 512
+            f.seek(at)
+            block = f.read(fat.spc * 512)
+            slot = next((i for i in range(0, len(block), 32) if block[i] in (0, 0xE5)), None)
+            if slot is not None:
+                f.seek(at + slot)
+                f.write(b"FILLER  BIN" + bytes([0x20]) + bytes(8) + struct.pack("<H", fill[0] >> 16) + bytes(4) +
+                        struct.pack("<HI", fill[0] & 0xFFFF, len(fill) * fat.spc * 512))
+                break
+        else:
+            sys.exit("no place for FILLER.BIN in the root directory")
+        f.seek(fat.info * 512 + 488)
+        f.write(struct.pack("<I", len(keep)))
+
+
 def make_card():
     """WORK/sd.img: Xemu's image with the test files (WORK/ref) on its FAT32"""
     ref = WORK + "/ref"
@@ -157,6 +252,14 @@ def make_card():
                f"mcopy -i {at} /w/ref/BIG.BIN ::/ && mcopy -i {at} -s /w/ref/FTPTEST ::/ && mdir -i {at} -/ ::/FTPTEST")
     if r.returncode:
         sys.exit(f"the test files did not get onto the card image:\n{r.stdout}{r.stderr}")
+    shutil.copyfile(DISK, ref + "/MEMM.D81")        # (not on the card: for the client to store there)
+    fat = fatcheck().Fat(WORK + "/sd.img")           # the card's count of free clusters: Xemu's image has none
+    files, free = fat.check()
+    if fat.errors:
+        sys.exit("the card image is not whole before the test:\n" + "\n".join(fat.errors))
+    with open(WORK + "/sd.img", "r+b") as f:
+        f.seek(fat.info * 512 + 488)
+        f.write(struct.pack("<I", free))
 
 
 def main():
@@ -187,8 +290,9 @@ def main():
             re.compile(r"128K EXTENDED MEMORY: 3 MODULES, \d+K FREE"),
             'FTP SERVER: RUN"FTP"'])
         m65("type", 'run"ftp"~M')
-        up = ["FTPD 1.0 - THE SD CARD'S FILES FOR AN FTP CLIENT (READ-ONLY)", re.compile(r"ASKING FOR AN ADDRESS \(DHCP\) \.+"),
-              "FTP://10.65.0.65 - ANY KEY STOPS THE SERVER"]
+        up = ["FTPD 1.1 - THE SD CARD'S FILES FOR AN FTP CLIENT", "READING ONLY: NOTHING ON THE CARD CAN BE CHANGED",
+              re.compile(r"ASKING FOR AN ADDRESS \(DHCP\) \.+"), "FTP://10.65.0.65 - ANY KEY STOPS THE SERVER"]
+        upw = [up[0], "READING AND WRITING: A CLIENT CAN STORE AND DELETE FILES"] + up[2:]
         if not expect("the server: an address from the DHCP server", up, after='RUN"FTP"', last=None):
             return
         client("basic")
@@ -214,6 +318,32 @@ def main():
             client("again")
             m65("type", " ")
             expect("and stopped", ["CLIENT GONE", "THE FTP SERVER HAS STOPPED."], after="FTP://")
+        m65("type", 'run"ftpw"~M')
+        if expect("FTPW: the server that also writes", upw, after='RUN"FTPW"', last=None):
+            client("write")
+            card_check("the card after the uploads")
+            system_check("the card after the uploads")
+            docker("exec", CONTAINER, "sh", "-c", "echo 11 > /tmp/drop")
+            client("wloss")
+            docker("exec", CONTAINER, "sh", "-c", "echo 0 > /tmp/drop")
+            for _ in held("wheld"):
+                time.sleep(1)
+                m65("type", " ")
+            expect("and BASIC is back", ["THE FTP SERVER HAS STOPPED."], after="  STORE /KEYED.BIN")
+            card_check("the card after an upload was cut off by the key")
+            m65("type", 'mount "uploaded.d81"~M')
+            expect("the uploaded disk image mounts", [], after="MOUNT")
+            m65("type", "dir~M")
+            expect("and has its directory", [re.compile(r' *\d+ +"MEMM 1\.0 +" .*'), re.compile(r' *\d+ +"FTPW" +PRG')], after="DIR")
+            m65("type", 'run"ftpw"~M')
+            if expect("the server started from it", upw, after='RUN"FTPW"', last=None):
+                client("mounted")
+                tighten()
+                client("tight")
+                card_check("the card when it is full")
+                system_check("the card when it is full")
+                m65("type", " ")
+                expect("and stopped again", ["THE FTP SERVER HAS STOPPED."], after="CLIENT GONE")
         docker("rm", "-f", CONTAINER)   # nobody at the other end
         m65("type", 'run"ftp"~M')
         expect("no DHCP server: it says so after five tries and ends", [

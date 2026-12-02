@@ -106,10 +106,11 @@ MCPLIB.MEM LOADED HIGH AT $60200, 1014 BYTES
   `$60000` and loads nothing again. When it is done it runs
   `AUTOEXEC.BAT`, a BASIC program, if the disk has one.
 - **`FTPD.MEM`**, newer than release v1.2 and so not on its disk, is an
-  FTP server for the SD card's files, read-only for now: `RUN"FTP"`, and
-  a client on the network can list and fetch them until a key is pressed.
-  It runs in Xemu and on an R6 on a home network, where it sends 510 to
-  600 KB a second ([`src/memm`](../src/memm/README.md), "FTPD").
+  FTP server for the SD card's files: `RUN"FTP"`, and a client on the
+  network can list and fetch them until a key is pressed; `RUN"FTPW"`,
+  and it can also store and delete files. Reading runs in Xemu and on an
+  R6 on a home network, where it sends 510 to 670 KB a second; writing
+  has run there once, at about 260 ([`src/memm`](../src/memm/README.md), "FTPD").
 - **`MEMTEST`**, on the same disk, tests the 128 KB themselves: nine
   checks (patterns, addresses, random data, a march, the DMA, a `MAP`
   window, the lower 384 KB unchanged, the VIC-IV showing a screen from

@@ -1,6 +1,6 @@
 """client: in the container, what FTP clients see of the MEGA65's server.
 
-    python3 client.py basic | loss | again | held | idle
+    python3 client.py basic | loss | again | held | idle | write | wloss | wheld | mounted | tight
 
 ftptest.py runs it (docker exec). /ref has the files that were put on the SD
 card's image, so what the server sends can be compared byte for byte. Prints
@@ -8,8 +8,11 @@ a line PASS or FAIL for every check and ends with 1 if one failed.
 """
 import ftplib
 import io
+import json
 import os
+import random
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -223,8 +226,213 @@ def idle():
     ftp.quit()
 
 
+# --- writing -------------------------------------------------------------------------------
+MANIFEST = "/tmp/manifest"      # what is on the card now, for ftptest.py: path -> [seed, size], or null: deleted
+
+
+def content(seed, size):
+    return random.Random(seed).randbytes(size)
+
+
+def note(path, seed, size):
+    m = json.load(open(MANIFEST)) if os.path.exists(MANIFEST) else {}
+    m[path.upper()] = None if seed is None else [seed, size]      # (the card does not tell the letters apart)
+    json.dump(m, open(MANIFEST, "w"))
+
+
+def stor(ftp, path, data):
+    """the server's last word on a STOR, also when it cut the data connection"""
+    try:
+        return ftp.storbinary("STOR " + path, io.BytesIO(data))
+    except ftplib.Error as e:
+        return str(e)
+    except (OSError, EOFError):
+        try:
+            return ftp.voidresp()
+        except ftplib.Error as e:
+            return str(e)
+
+
+def put(ftp, path, size, seed=None, what=None):
+    """the file path stored with size bytes, asked for its size and fetched again"""
+    seed = seed if seed is not None else path + str(size)
+    data = content(seed, size)
+    got = stor(ftp, path, data)
+    ok = got.startswith("226")
+    if ok:
+        note(path if path.startswith("/") else ftp.pwd().rstrip("/") + "/" + path, seed, size)
+        ok = ftp.size(path) == size and fetch(ftp, path) == data
+    check(what or f"STOR {path}: {size} bytes, and the same back", ok, got)
+    return data
+
+
+def write():
+    if os.path.exists(MANIFEST):
+        os.remove(MANIFEST)
+    ftp = connect()
+    check("the greeting of a writing server", ftp.getwelcome().startswith("220 MEGA65 FTP server"), ftp.getwelcome())
+    # sizes around a sector and a cluster, with a short name in capitals
+    for size in (0, 1, 511, 512, 513, 4095, 4096, 4097, 70001):
+        put(ftp, f"/UP{size}.BIN", size)
+    t0 = time.time()
+    put(ftp, "/BIGUP.BIN", 3000000)
+    print(f"     ({3000000 / (time.time() - t0) / 1000 / 2:.0f} KB/s there and back)", flush=True)
+    # names
+    put(ftp, "/small.txt", 300, what="a name in small letters")
+    put(ftp, "/Mixed Case and spaces.Text", 5000, what="a long name with spaces")
+    put(ftp, "/two.dots.in.it.bin", 600, what="a name with dots")
+    put(ftp, "/" + "N" * 60 + ".BIN", 700, what="a name of 64 characters")
+    put(ftp, "/thirteen.char", 13, what="a name of thirteen characters")
+    put(ftp, "/twenty-six characters.long", 26, what="a name of twenty-six")
+    put(ftp, "/Long name number one.txt", 111, what="two long names that start alike: the first")
+    put(ftp, "/Long name number two.txt", 222, what="and the second")
+    check("and the first is still itself", fetch(ftp, "/Long name number one.txt") == content("/Long name number one.txt111", 111))
+    names = ftp.nlst()
+    check("the listing has them, each once",
+          all(names.count(n) == 1 for n in ("SMALL.TXT", "MIXED CASE AND SPACES.TEXT", "LONG NAME NUMBER ONE.TXT", "LONG NAME NUMBER TWO.TXT",
+                                            "UP0.BIN", "BIGUP.BIN")), names)
+    check("a name that cannot be: 553", *refused(ftp, "STOR /what?.bin", "553"))
+    check("a name too long: 553", *refused(ftp, "STOR /" + "X" * 65, "553"))
+    check("into no directory: 550", *refused(ftp, "STOR /NOPE/FILE.BIN", "550"))
+    check("onto a directory: 550", *refused(ftp, "STOR /FTPTEST", "550"))
+    # a file again: larger, smaller, empty, and under its name in other letters
+    put(ftp, "/UP513.BIN", 9000, seed="again1", what="a file stored again, larger")
+    put(ftp, "/UP70001.BIN", 10, seed="again2", what="a file stored again, smaller")
+    put(ftp, "/BIGUP.BIN", 0, seed="again3", what="a file stored again, empty")
+    put(ftp, "/SMALL.TXT", 1234, seed="again4", what="a file stored again under its name in capitals")
+    put(ftp, "/mixed case and SPACES.text", 4321, seed="again5", what="and a long name in other letters")
+    names = ftp.nlst()
+    check("still each once", all(names.count(n) == 1 for n in ("SMALL.TXT", "MIXED CASE AND SPACES.TEXT", "BIGUP.BIN")), names)
+    # in directories
+    ftp.cwd("/FTPTEST")
+    put(ftp, "in a directory.bin", 8000, what="a file into a directory")
+    put(ftp, "Sub Dir/deeper.bin", 100000, what="and into a directory in it")
+    check("what was there is as it was", fetch(ftp, "ONE.BIN") == ref("FTPTEST/ONE.BIN") and
+          fetch(ftp, "Sub Dir/deep.txt") == ref("FTPTEST/Sub Dir/deep.txt") and fetch(ftp, "/BIG.BIN") == ref("BIG.BIN"))
+    # so many entries that the directory needs more clusters
+    ftp.cwd("/FTPTEST/Sub Dir")
+    ok = True
+    for i in range(90):
+        data = content(f"many{i}", 50 + 37 * i)
+        ok = ok and ftp.storbinary(f"STOR one of many files {i:02d}.dat", io.BytesIO(data)).startswith("226")
+        note(f"/FTPTEST/Sub Dir/one of many files {i:02d}.dat", f"many{i}", 50 + 37 * i)
+    check("ninety files with long names into one directory", ok)
+    names = ftp.nlst()
+    check("the listing has all of them", sum(1 for n in names if n.startswith("ONE OF MANY FILES")) == 90, len(names))
+    check("and each is itself", all(fetch(ftp, f"one of many files {i:02d}.dat") == content(f"many{i}", 50 + 37 * i) for i in (0, 1, 31, 32, 63, 64, 89)))
+    # deleting
+    ftp.cwd("/")
+    check("DELE", ftp.delete("/UP4096.BIN").startswith("250"))
+    note("/UP4096.BIN", None, 0)
+    check("it is gone: 550", *refused(ftp, "RETR /UP4096.BIN", "550"))
+    check("DELE of a long name", ftp.delete("/FTPTEST/Sub Dir/one of many files 44.dat").startswith("250"))
+    note("/FTPTEST/Sub Dir/one of many files 44.dat", None, 0)
+    check("DELE of an empty file", ftp.delete("/UP0.BIN").startswith("250"))
+    note("/UP0.BIN", None, 0)
+    check("DELE of what is not there: 550", *refused(ftp, "DELE /UP4096.BIN", "550"))
+    check("DELE of a directory: 550", *refused(ftp, "DELE /FTPTEST", "550"))
+    names = ftp.nlst()
+    check("the listing is without them", "UP4096.BIN" not in names and "UP0.BIN" not in names and "UP1.BIN" in names, names)
+    put(ftp, "/UP4096.BIN", 4096, seed="reborn", what="a name stored again after it was deleted")
+    check("STOR without PASV: 425", *refused(ftp, "STOR /NOPASV.BIN", "425"))
+    # an upload the client breaks off with a reset: nothing of it is kept
+    ftp.voidcmd("TYPE I")
+    data = ftp.transfercmd("STOR /BROKEN.BIN")
+    data.sendall(content("broken", 200000))
+    time.sleep(0.5)
+    data.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    data.close()
+    try:
+        got = ftp.voidresp()
+    except ftplib.Error as e:
+        got = str(e)
+    check("an upload broken off by the client: 426", got.startswith("426"), got)
+    check("and no file of it", "BROKEN.BIN" not in ftp.nlst())
+    put(ftp, "/AFTER.BIN", 20000, what="and the next upload is whole")
+    # a disk image, to be mounted
+    image = ref("MEMM.D81")
+    t0 = time.time()
+    got = ftp.storbinary("STOR /UPLOADED.D81", io.BytesIO(image))
+    seconds = time.time() - t0
+    check("a disk image stored", got.startswith("226") and fetch(ftp, "/UPLOADED.D81") == image, got)
+    print(f"     ({len(image) / seconds / 1000:.0f} KB/s up)", flush=True)
+    ftp.quit()
+    r = sh(f"curl -sS --max-time 60 -T /ref/BIG.BIN ftp://{HOST}/CURLUP.BIN")
+    note("/CURLUP.BIN", "ref:BIG.BIN", 300000)
+    ftp = connect()
+    check("curl -T: 300000 bytes stored", r.returncode == 0 and fetch(ftp, "/CURLUP.BIN") == ref("BIG.BIN"), r.stderr)
+    ftp.quit()
+
+
+def wloss():
+    """(the bridge loses every Nth frame each way)"""
+    ftp = connect()
+    put(ftp, "/LOSSY.BIN", 300000, what="with frames lost: 300000 bytes stored, and the same back")
+    ftp.quit()
+
+
+def wheld():
+    """in the middle of an upload when the server is stopped with a key: the client is told"""
+    ftp = connect()
+    ftp.voidcmd("TYPE I")
+    data = ftp.transfercmd("STOR /KEYED.BIN")
+    note("/KEYED.BIN", None, 0)
+    blob = content("keyed", 20000)
+    data.sendall(blob)
+    print("HELD", flush=True)
+    try:
+        for _ in range(150):
+            data.sendall(blob)
+            time.sleep(0.1)
+        check("the server stopped in the middle of an upload: its client is told", False, "it took everything")
+    except OSError:
+        check("the server stopped in the middle of an upload: its client is told", True)
+
+
+def mounted():
+    """the server was started from the disk image that was uploaded: it is mounted"""
+    ftp = connect()
+    check("a mounted disk image is not deleted: 550", *refused(ftp, "DELE /UPLOADED.D81", "550"))
+    check("nor stored anew: 550", *refused(ftp, "STOR /UPLOADED.D81", "550"))
+    check("and is still whole", fetch(ftp, "/UPLOADED.D81") == ref("MEMM.D81"))
+    put(ftp, "/WHILE.BIN", 5000, what="another file meanwhile")
+    ftp.quit()
+
+
+def tight():
+    """ftptest.py has taken all free clusters away but 40 single ones, far apart"""
+    ftp = connect()
+    put(ftp, "/PIECES3.BIN", 10000, what="a file in three pieces")
+    check("a file that would be in 33 pieces: 552", *refused_put(ftp, "/PIECES33.BIN", 33 * 4096, "552"))
+    check("and nothing of it is there", "PIECES33.BIN" not in ftp.nlst())
+    put(ftp, "/PIECES30.BIN", 30 * 4096 - 5, what="a file in thirty pieces")
+    check("more than is free: 552", *refused_put(ftp, "/TOOMUCH.BIN", 20 * 4096, "552"))
+    check("and nothing of that either", "TOOMUCH.BIN" not in ftp.nlst())
+    n = 0
+    while n < 20:
+        if not stor(ftp, f"/FILL{n}.BIN", content(f"fill{n}", 4096)).startswith("226"):
+            break
+        note(f"/FILL{n}.BIN", f"fill{n}", 4096)
+        n += 1
+    check("cluster by cluster until the card is full", 5 <= n <= 9, n)
+    check("not one more byte: 552", *refused_put(ftp, "/ONEBYTE.BIN", 1, "552"))
+    put(ftp, "/NOTHING.BIN", 0, what="but an empty file")
+    check("a file deleted makes room", ftp.delete("/PIECES3.BIN").startswith("250"))
+    note("/PIECES3.BIN", None, 0)
+    put(ftp, "/ROOM.BIN", 3 * 4096, what="for another one")
+    check("what was there is as it was", fetch(ftp, "/BIG.BIN") == ref("BIG.BIN"))
+    ftp.quit()
+
+
+def refused_put(ftp, path, size, code):
+    """a STOR that must not work: at once, or when the data has come"""
+    got = stor(ftp, path, content(path, size))
+    return got.startswith(code), got
+
+
 try:
-    {"basic": basic, "loss": loss, "again": again, "held": held, "idle": idle}[sys.argv[1]]()
+    {"basic": basic, "loss": loss, "again": again, "held": held, "idle": idle, "write": write, "wloss": wloss, "wheld": wheld, "mounted": mounted,
+     "tight": tight}[sys.argv[1]]()
 except Exception as e:  # whatever a check did not expect: the part did not run through
     check(f"the part '{sys.argv[1]}' ran through", False, repr(e))
 print("DONE", flush=True)

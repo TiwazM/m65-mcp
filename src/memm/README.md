@@ -43,14 +43,15 @@ that release; it runs in Xemu and on an R6 (see "FTPD" below).
 | `memm.inc` | for a program (find a module, call it) and for a module (its header) |
 | `modules/hello.asm` | `HELLO.MEM`, a first module: three entries |
 | `modules/mcplib.asm` | `MCPLIB.MEM`, the M65-MCP SDK's library as a module |
-| `modules/ftpd.asm` | `FTPD.MEM`, an FTP server for the SD card's files (see "FTPD" below) |
+| `modules/ftpd.asm`, `modules/ftpdw.asm` | `FTPD.MEM`, an FTP server for the SD card's files (see "FTPD" below); the second file is its writing side |
 | `examples/hello.asm` | a program that calls `HELLO` |
 | `examples/mcpdemo.asm` | a program that calculates with the MCP and prints through `MCPLIB` |
-| `examples/ftp.asm` | `FTP`, the program that starts the FTP server |
+| `examples/ftp.asm` | `FTP` and `FTPW`, the programs that start the FTP server |
 | `memtest.asm` | `MEMTEST`, a test of the extended memory itself (see "MEMTEST" below) |
 | `tools/mkd81.py` | makes the disk image |
 | `build.sh`, `test.py` | build everything into `out/`; try it in Xemu |
 | `ftptest.py`, `tools/ftpnet/` | the FTP server's test: Xemu, and a Linux in a container at the other end of its network cable |
+| `tools/fatcheck.py` | checks the FAT32 file system of an SD card image, for that test |
 
 ## Trying it
 
@@ -160,11 +161,14 @@ is out of sight during a call.
 ## FTPD
 
 `RUN"FTP"` makes the MEGA65 an FTP server for the files on its SD card
-(the FAT32 part, where the disk images are), until a key is pressed. This
-version is read-only: a client can look around and fetch files.
+(the FAT32 part, where the disk images are), until a key is pressed. A
+client can look around and fetch files. `RUN"FTPW"` starts the same
+server with writing allowed: a client can then also store files on the
+card and delete files.
 
 ```
-FTPD 1.0 - THE SD CARD'S FILES FOR AN FTP CLIENT (READ-ONLY)
+FTPD 1.1 - THE SD CARD'S FILES FOR AN FTP CLIENT
+READING ONLY: NOTHING ON THE CARD CAN BE CHANGED
 ASKING FOR AN ADDRESS (DHCP) .
 FTP://192.168.1.65 - ANY KEY STOPS THE SERVER
 CLIENT 192.168.1.20
@@ -176,16 +180,19 @@ CLIENT GONE
 **Where it stands (2026-12-02):** it runs in Xemu, with a Linux at the
 other end of the network, and on one MEGA65, an R6 with the 512 KB core
 on a home network (see "Its test" below for both). There it got its
-address from the router and sent 510 to 600 KB a second to a computer on
-Wi-Fi.
+address from the router and sent 510 to 670 KB a second to a computer on
+Wi-Fi. Writing (`FTPW`) has run there once, on the R6's internal SD card:
+it took 255 to 277 KB a second.
 
-The server itself is the module `FTPD.MEM` (8.7 KB of code, and 39 KB of
-buffers after it); `FTP` is the 400 bytes that find it and call its
-entry 1. From a client, with the address the screen shows:
+The server itself is the module `FTPD.MEM` (15 KB of code, and 33 KB of
+buffers after it); `FTP` and `FTPW` are the 400 bytes that find it and
+call its entry 1, with a 0 or a 1 in A for reading only or writing too.
+From a client, with the address the screen shows:
 
 ```
 curl ftp://192.168.1.65/                        # the root directory
 curl -O ftp://192.168.1.65/MEGA65.D81           # a file
+curl -T GAME.D81 ftp://192.168.1.65/            # a file onto the card (FTPW)
 lftp 192.168.1.65                               # or any other client, in passive mode
 ```
 
@@ -199,7 +206,8 @@ Any user name and password will do, and none is needed.
 | `LIST`, `NLST` | a directory, as `ls -l` writes it or the names only |
 | `RETR`, `SIZE` | a file, its length |
 | `SYST`, `FEAT`, `TYPE`, `MODE`, `STRU`, `OPTS`, `NOOP`, `ABOR`, `QUIT` | answered |
-| `STOR`, `DELE`, `MKD`, `RMD`, `RNFR`, `APPE` | 550: read-only |
+| `STOR`, `DELE` | with `FTPW`: a file onto the card (a file of that name is replaced), a file off it. With `FTP`: 550, read-only |
+| `MKD`, `RMD`, `RNFR`, `APPE` | 550: not in this version |
 | `PORT`, `EPRT` | 502: passive mode only |
 
 How it is made, in short (the source's first page has more):
@@ -210,7 +218,7 @@ How it is made, in short (the source's first page has more):
   goes to where the question came from, so it needs no netmask and no
   router's address, and works through a router all the same.
 - Its TCP has two connections, the control connection and one for data.
-  Up to 32 KB of a file are on their way to the client at a time, in
+  Up to 15 KB of a file are on their way to the client at a time, in
   segments of 1,460 bytes. When the client acknowledges the same byte
   three times, or nothing for half a second, the first segment it has
   not acknowledged is sent again, and then the next one it misses for
@@ -220,8 +228,35 @@ How it is made, in short (the source's first page has more):
   server reads from the card itself, following the FAT: Hyppo's call
   returns only when the card has answered, and the server would rather
   send while the card reads: it asks for the next sector first and then
-  makes the segment. The DMA copies a sector into the 32 KB buffer, and
-  a segment from there to the Ethernet controller.
+  makes the segment. The DMA copies a sector into the file buffer, and a
+  segment from there to the Ethernet controller.
+- The module is 48 KB, and only its first 16 KB show at `$4000` when it
+  is called. The server maps the next 16 KB to `$8000` itself while it
+  runs, and puts the KERNAL back at `$E000` only to print. The last
+  16 KB are the file buffer, which never shows: the DMA reaches it.
+
+How it writes (`modules/ftpdw.asm` has more):
+
+- The card's FAT32 is written by the server itself, as it is read by it.
+  Hyppo can create a file only when its length is known beforehand, with
+  a short name, and FTP does not say how long a file will be.
+- **The data first, then the FAT, then the directory.** What the client
+  sends goes into clusters the FAT has as free. Only when the client has
+  sent all of it are the clusters written into the FAT (both copies) and
+  then the entry into the directory. An upload that breaks off, by the
+  client, the network or a key on the MEGA65, has changed nothing the
+  file system knows of.
+- One routine writes a sector, and it refuses every sector outside the
+  FAT32 partition, and the partition's first one.
+- A new file starts where 256 clusters in a row are free (1 MB with
+  clusters of 4 KB), looked for from where the card suggests, and goes on
+  in the next free clusters. On a card with room, a file is in one piece,
+  which a disk image must be to be mounted.
+- A name that is not a short one (more than 8 + 3 characters, small
+  letters, spaces) gets long name entries and a short name like
+  `LONGNA~1.TXT` beside them, as other systems make them.
+- A file that is stored again keeps its directory entry; its old
+  clusters are given back after the new ones are in place.
 
 What to know about it:
 
@@ -240,14 +275,26 @@ What to know about it:
   file with a long name is found by that name only, not by its short one
   (`MEGADE~1.D81`). Every entry is dated 1 January 1980, because Hyppo
   does not pass the date on.
-- **Anyone on the network can read the card** while the server runs.
+- **Anyone on the network can read the card** while the server runs, and
+  with `FTPW` anyone can store files on it and delete files. There is no
+  password. That is why writing has its own program.
+- **Writing, what is not there:** no directories made or removed, no
+  renaming, no appending. A name has at most 64 characters, of the ones
+  FAT allows. A file is in at most 32 pieces: on a card whose free space
+  is more broken up than that, a large upload ends with 552. A file that
+  is a directory, marked read-only, or mounted as a disk image is neither
+  replaced nor deleted.
+- **A stored file is dated 2 December 2026**: the clock is not read yet.
+- **A card with little room** makes an upload start slowly: the server
+  looks through the FAT for free clusters before it answers, which can
+  take a minute on a large card that is nearly full.
 - **IPv4 only**, and no fragments: neither is needed on a home network.
 - Not tried: the RESTORE key while it runs, and a run of hours.
 
 ### Its test
 
 `python3 -I src/memm/ftptest.py` runs the server in Xemu against a real
-TCP and real clients: 71 checks, all passing on 2026-12-02.
+TCP and real clients: 151 checks, all passing on 2026-12-02.
 
 - The other end of the cable is a Linux in a Docker container
   (`tools/ftpnet`): its kernel's TCP, `dnsmasq` as the DHCP server, and
@@ -272,7 +319,28 @@ and on a machine without the extended memory. In Xemu `curl` gets about
 950 KB a second (180 with the first way of sending); that says little
 about a MEGA65, whose card takes its time for a sector and Xemu's none.
 
-On a MEGA65 (2026-12-02): an R6 with the 512 KB core, the disk mounted
+For writing, it starts the server again with `FTPW` and stores files of
+0 to 3,000,000 bytes, with short names, long ones, names in small
+letters and names that start alike; stores files again, larger, smaller,
+empty and under their name in other letters; puts ninety files with long
+names into one directory, which needs more clusters for them; deletes;
+breaks an upload off with a reset, and stops the server with a key in the
+middle of another; uploads with every eleventh frame lost; stores a disk
+image, mounts it, lists it and starts the server from it, which then
+refuses to delete or replace it. Then it takes every free cluster of the
+card image away but 41 single ones far apart, and stores files in three
+and in thirty pieces, one that would need 33 (refused, nothing kept), and
+single clusters until the card is full.
+
+After the uploads and again on the full card, three readers look at the
+card image: `tools/fatcheck.py`, which walks the whole file system (the
+FAT's copies alike, every chain as long as its file, no cluster in two
+files or in none, long name entries with the checksum of their short
+name, the card's count of free clusters right) and compares every stored
+file with what was sent; the MEGA65's own reading, through the server;
+and macOS's `fsck_msdos`.
+
+On a MEGA65 (2026-12-02), reading: an R6 with the 512 KB core, the disk mounted
 from its SD card, a cable to a home router, and a Mac on that network's
 Wi-Fi as the client (Python's `ftplib` and `curl`). The address came by
 DHCP at the first or second try, ten pings of ten came back, and 31
@@ -290,6 +358,22 @@ still made before the card was asked for the next sector, the rest from
 asking first. A file of 110 MB came over in 3 minutes 5 seconds, every
 byte as in the original. The 5 MB file had the same checksum every
 time.
+
+Writing on a MEGA65 (2026-12-02): the same R6, started from its internal
+SD card (13 GB, the files it was delivered with), `FTPW` from a disk
+image on that card. 29 checks passed: files of 0 to 3,000,000 bytes and
+a disk image stored and fetched again, long names, small letters, a file
+into a directory, files stored again larger and smaller, deleted files,
+an upload broken off, and the refusals (a directory, the mounted disk
+image). Uploads ran at 255 to 277 KB a second, a sector at a time, and
+downloads of the same files at 576 to 672. Then a second reader, MEGA65
+Studio's `m65rs sd`, which has its own FAT code, fetched every stored
+file from the card: all as sent, the deleted ones gone, the disk image
+in one run of 200 clusters. The card's count of free clusters was what a
+walk of its whole FAT gave, before and after. The stored disk image
+mounted and listed its directory. Not done there: a full or fragmented
+card, a directory that needs another cluster checked as such, lost
+frames, and a check of the card in another computer.
 
 Seen once each and not explained: on the very first try the client's
 connection failed with "no route to host" right after the pings, and in

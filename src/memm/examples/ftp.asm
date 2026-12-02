@@ -1,13 +1,16 @@
-; ftp.asm - FTP, the program that starts the FTP server: it looks the module
-; FTPD up in extended memory and calls its entry 1, which returns when a key
-; is pressed.
+; ftp.asm - FTP and FTPW, the programs that start the FTP server: they look
+; the module FTPD up in extended memory and call its entry 1, which returns
+; when a key is pressed. FTP asks for a server that only reads the card,
+; FTPW for one that a client can also store files on and delete files from.
 ;
-;   acme -f cbm -I .. -o ftp.prg ftp.asm       then RUN"FTP"
+;   acme -f cbm -I .. -o ftp.prg ftp.asm                then RUN"FTP"
+;   acme -f cbm -I .. -DWRITE=1 -o ftpw.prg ftp.asm     then RUN"FTPW"
 
 !cpu m65
 !source "memm.inc"
 
 CHROUT = $ffd2
+!ifndef WRITE { WRITE = 0 }
 
 * = $2001
         !word +, 10             ; 10 SYS 8208
@@ -28,7 +31,9 @@ CHROUT = $ffd2
         ldx #<t_nomod
         ldy #>t_nomod
         bne print
-+       lda #1                  ; entry 1: the server
++       lda #WRITE              ; what the module gets in A: 0 reading only, 1 writing too
+        sta memm_reg_a
+        lda #1                  ; entry 1: the server
         jmp memm_call
 
 ; the text at X (low), Y (high), up to its 0

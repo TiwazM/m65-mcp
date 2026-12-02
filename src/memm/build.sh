@@ -16,6 +16,7 @@ acme -f cbm -I $here -I $mcp/include -I $mcp/sdk -o $out/mcplib.mem $here/module
 acme -f cbm -I $here -I $mcp/include -I $mcp/sdk -o $out/mcpdemo.prg $here/examples/mcpdemo.asm
 acme -f cbm -I $here -l $out/ftpd.lbl -o $out/ftpd.mem $here/modules/ftpd.asm     # (the labels: for ftptest.py)
 acme -f cbm -I $here -o $out/ftp.prg $here/examples/ftp.asm
+acme -f cbm -I $here -DWRITE=1 -o $out/ftpw.prg $here/examples/ftp.asm
 acme -f cbm -I $here -o $out/memtest.prg $here/memtest.asm
 acme -f cbm -I $here -DFAULT=1 -o $out/memtest-fault.prg $here/memtest.asm   # (not on the disk: for test.py)
 $m65rs basic tokenize -o $out/memm.sys.prg $here/memm.bas > /dev/null
@@ -24,4 +25,4 @@ $m65rs basic tokenize -o $out/autoexec.prg $here/autoexec.bas > /dev/null
 python3 -I $here/tools/mkd81.py $out/memm.d81 "MEMM 1.0" \
     $out/autoboot.prg=AUTOBOOT.C65 $out/memm.sys.prg=MEMM.SYS $here/config.sys=CONFIG.SYS,S $out/autoexec.prg=AUTOEXEC.BAT \
     $out/hello.mem=HELLO.MEM $out/mcplib.mem=MCPLIB.MEM $out/ftpd.mem=FTPD.MEM \
-    $out/hello.prg=HELLO $out/mcpdemo.prg=MCPDEMO $out/ftp.prg=FTP $out/memtest.prg=MEMTEST
+    $out/hello.prg=HELLO $out/mcpdemo.prg=MCPDEMO $out/ftp.prg=FTP $out/ftpw.prg=FTPW $out/memtest.prg=MEMTEST
