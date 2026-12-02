@@ -2,7 +2,8 @@
 # Builds the M65-MCP's board test: an mcpgen script (the bench's kind) as
 # records for mcptest.prg, and the values its reads must return.
 #   src/mcp/demo/build.sh [outdir] [seed] [commands]      defaults: out, 1, 3000
-# MCP_STAGE=n: the model's stage (mcp_model.h; default 5), as the bench's.
+# MCP_STAGE=n: the model's stage (mcp_model.h; default 6: MCP-4 stage 1, what
+# mcp.vhdl is), as the bench's. For a released v1.x core (MCP-3): MCP_STAGE=5.
 # Needs src/mcp/sim/fetch.sh run once (the model is built on SoftFloat).
 set -e
 here=${0:A:h}
@@ -14,7 +15,7 @@ build=Linux-ARM-VFPv2-GCC
 mkdir -p $out
 cc -std=gnu99 -O2 -Wall -I$sf/source/include -I$src/mcp/model -o $out/mcpgen \
    $src/mcp/model/mcpgen.c $src/mcp/model/mcp_model.c $sf/build/$build/softfloat.a
-$out/mcpgen ${2:-1} ${3:-3000} ${MCP_STAGE:-5} > $out/script.txt
+$out/mcpgen ${2:-1} ${3:-3000} ${MCP_STAGE:-6} > $out/script.txt
 # records: type (1 W, 2 R, 3 I), offset low, high, value; the overrun test
 # (O, the bench's: 40 divides at the DMA's rate) is left out
 python3 -I - $out <<'PY'
@@ -32,6 +33,8 @@ for line in open(f"{d}/script.txt"):
             exp.append(v)
     elif f[0] == "I":
         rec += bytes((3, 0, 0, 0))
+    elif f[0] == "T":                       # (mcp4/board.py: the clock, kept at $4A000)
+        rec += bytes((4, 0, 0, 0))
 n = len(rec) // 4
 assert n <= 65535, f"{n} records: at most 65535 (fewer commands)"
 assert len(exp) <= 0xA000, f"{len(exp)} reads: they would run past chip RAM $49FFF"

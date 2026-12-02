@@ -19,6 +19,14 @@ The MEGA65 Mathematics Coprocessor.
   it was specified, built and checked in [`MCP1.md`](MCP1.md) (the scalar
   FPU), [`MCP2.md`](MCP2.md) (programs, multiply-add, vectors and matrices)
   and [`MCP3.md`](MCP3.md) (geometry, vertex programs).
+- **What comes next:** [`MCP4.md`](MCP4.md), physics in two dimensions
+  (particles, contacts, springs, soft and rigid bodies, cells, smoke).
+  Specified and measured on the host with the model
+  ([`mcp4/`](mcp4/)). Its first stage (a state memory of 128 KB that
+  programs read and write through pointers, loops and jumps in programs)
+  is in `mcp.vhdl`, checked in simulation and on a MEGA65 R6; no
+  released core has it, and the reference and the SDK still describe
+  MCP-3.
 - **What is known to be wrong:** [`ISSUES.md`](ISSUES.md).
 
 MCP-1 is built and checked in simulation and on a MEGA65 R6 (board test:
@@ -43,7 +51,7 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 |---|---|
 | `../vhdl/mcp.vhdl` | the unit: the registers, the command queue, the three issue paths, programs and the wide forms (MCP-2 stages 1 and 2), the scoreboard (stage 3a), vectors and matrices: the M bank, the temporaries, the micro-operation ROM and sequencer (stage 3b), the core |
 | `../vhdl/mcp_fpu.vhdl` | the arithmetic core: IEEE binary32, three units (MCP-2 stage 3a): the multiply-add pipeline, the short unit, the iterative unit |
-| `model/mcp_model.c`, `.h` | the reference: Berkeley SoftFloat 3e plus what SoftFloat lacks (min/max, fixed point, int16, classes, constants), and the unit's state command by command |
+| `model/mcp_model.c`, `.h` | the reference: Berkeley SoftFloat 3e plus what SoftFloat lacks (min/max, fixed point, int16, classes, constants), and the unit's state command by command. Its stage 6 is MCP-4 as specified, which the hardware does not have |
 | `model/mcpcheck.c` | checks the model against TestFloat and the host's floating point |
 | `model/mcpvec.c` | test vectors for the core, with the model's results |
 | `model/mcpgen.c` | random bus scripts for the whole unit, with the model's state at each checkpoint |
@@ -55,6 +63,8 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 | `demo/geo/` | the standard vertex program on a torus, against the model, on the board or in nvc |
 | `sdk/` | the SDK examples, their macros and print routines, and `run.py` to check them on the board or in Xemu |
 | `demo/xemu.py` | starts and stops a headless Xemu with the MCP for the runners (`--xemu`) |
+| `mcp4/` | MCP-4: the model with the hardware's clocks (`clk4.c`), the commands for Python (`stage0.py`), and three workloads on them: `particles.py`, `cells.py`, `smoke.py`; `edges.py` checks the new commands' edges; `simcheck.py` runs the workloads on the VHDL in nvc and compares state and clocks, `board.py` the particle scene on a MEGA65 |
+| `../vhdl/mcp_sram.vhdl` | MCP-4's state memory, a lane of it: block RAM with a port that writes or reads, registered twice, and one that reads |
 | `demo/mandel/`, `demo/vtime/` | the Mandelbrot benchmark; every command's timing (the reference's tables) |
 | `demo/show/` | on the screen: the Mandelbrot at 320 x 200 in 256 colours, and a turning lit torus at 30 frames a second (a vertex program and a face program in the MCP, DMA throughout) |
 | `demo/xmas/` | a Christmas demo for the 512 KB core: a lit, turning tree, 1,024 snowflakes in 3D and a palette animation at 50 or 60 frames a second, both frame buffers in the extended memory ([its README](demo/xmas/README.md)) |

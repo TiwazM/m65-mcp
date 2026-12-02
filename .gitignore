@@ -188,6 +188,7 @@ src/mcp/demo/globe/out/
 
 # The room's files and disk image (src/mcp/demo/room/run.py)
 src/mcp/demo/room/out/
+src/mcp/mcp4/out/
 
 # M65-MCP SDK examples (src/mcp/sdk/run.py)
 src/mcp/sdk/out/

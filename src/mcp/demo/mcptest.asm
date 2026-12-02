@@ -21,6 +21,7 @@
 
 RECS    = $8100000         ; attic RAM: records.bin
 OUT     = $40000           ; chip RAM: the reads
+STAMPS  = $4a000           ; chip RAM: the clock at each T record, 4 bytes (mcp4/board.py)
 STATS   = $0340
 ptr     = $02              ; (4) the register a record names
 rp      = $06              ; (4) the next record
@@ -28,6 +29,7 @@ op      = $0a              ; (4) where the next read goes
 st      = $0e              ; (4) MSTATUS
 cnt     = $12              ; (2) records left
 rtype   = $14
+tp      = $16              ; (4) where the next stamp goes
 
 * = $2001
         !word +, 10
@@ -82,6 +84,23 @@ start:
         sta op+2
         lda #0
         sta op+3
+        lda #<STAMPS
+        sta tp
+        lda #>STAMPS
+        sta tp+1
+        lda #^STAMPS
+        sta tp+2
+        lda #0
+        sta tp+3
+        lda #$ff            ; CIA 2: timer A counts the 1 MHz clock, timer B its underflows:
+        sta $dd04           ; 32 bits counting down, a microsecond each
+        sta $dd05
+        sta $dd06
+        sta $dd07
+        lda #$51
+        sta $dd0f
+        lda #$11
+        sta $dd0e
         lda #<NREC
         sta cnt
         lda #>NREC
@@ -129,6 +148,10 @@ loop:
         bne next
         inc op+2
         bra next
++       cpx #4
+        bne +
+        jsr stamp           ; the clock, kept
+        bra next
 +       jsr wait_idle       ; a wait
 next:
         lda rp
@@ -149,6 +172,37 @@ next:
         lda #5              ; done: green border
         sta $d020
 -       jmp -
+
+; the 32-bit count as it stands: timer B's high byte read again after the
+; rest, and all of it again if an underflow came in between
+stamp:
+-       ldz #3
+        lda $dd07
+        sta [tp],z
+        dez
+        lda $dd06
+        sta [tp],z
+        dez
+        lda $dd05
+        sta [tp],z
+        dez
+        lda $dd04
+        sta [tp],z
+        lda $dd05
+        ldz #1
+        cmp [tp],z
+        bne -
+        lda $dd06
+        inz
+        cmp [tp],z
+        bne -
+        lda tp
+        clc
+        adc #4
+        sta tp
+        bcc +
+        inc tp+1
++       rts
 
 wait_idle:
         ldz #0

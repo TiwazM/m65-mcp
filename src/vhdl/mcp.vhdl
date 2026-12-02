@@ -28,6 +28,12 @@
 -- and VPASS as sequences of stores and copies, VNEXT and VEND at once.
 -- Stage 2: VCLIP (the clip codes into MCOND and the entry's byte 30) and
 -- PSKIP (in a program, a skip forward on MCOND).
+-- MCP-4 stage 1 (src/mcp/MCP4.md): the result buffer is the state memory,
+-- 128 KB (mcp_sram: 4 x 32 KB), which programs read too; the pointers P1-P4
+-- with EIN and EOUT (a load and a store through one), VOUT's and VOUTC's
+-- pointer, PSET, PGET, PIDX, VINW; the counters C0-C3 with PCNT and PLOOP,
+-- and PJUMP; the window written. A load's word is in F four clocks after
+-- the load issued, and no load issues while a store is on its way.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -49,7 +55,7 @@ end mcp;
 architecture rtl of mcp is
 
   constant ID_VALUE  : unsigned(7 downto 0) := x"4D";   -- "M"
-  constant VER_VALUE : unsigned(7 downto 0) := x"03";   -- MCP-3
+  constant VER_VALUE : unsigned(7 downto 0) := x"04";   -- MCP-4
   constant QN : integer := 16;
   constant LIMIT_RESET : unsigned(23 downto 0) := x"100000";
 
@@ -73,6 +79,7 @@ architecture rtl of mcp is
   constant X_BAD  : integer := 3;               -- a reserved command
   constant X_WAIT : integer := 4;               -- not yet: a result it needs is still to come
   constant X_SKIP : integer := 5;               -- PSKIP taken (in a program): skip the next skipn
+  constant X_JUMP : integer := 6;               -- PLOOP or PJUMP taken (in a program): on at jt
 
   -- the core's operations the scoreboard needs to know
   constant C_CORE_CMP   : integer := 16#07#;
@@ -103,6 +110,14 @@ architecture rtl of mcp is
   constant W_VOUT   : integer := 16#26#;
   constant W_VOUTC  : integer := 16#27#;
   constant W_PSKIP  : integer := 16#28#;
+  constant W_EIN    : integer := 16#29#;        -- MCP-4
+  constant W_PGET   : integer := 16#2A#;
+  constant W_PIDX   : integer := 16#2B#;
+  constant W_VINW   : integer := 16#2C#;
+  constant W_EOUT   : integer := 16#2D#;
+  constant W_PCNT   : integer := 16#2E#;
+  constant W_PLOOP  : integer := 16#2F#;
+  constant W_PJUMP  : integer := 16#30#;
   constant SEQ_VPASS : integer := 16#41#;       -- (VPASS's sequence: not a wide form)
 
   -- the core's converter (MCP-3): b as it is, 12.4, u16 x 2^16, s16, 16.16, u8 x 2^8
@@ -511,25 +526,24 @@ architecture rtl of mcp is
   signal vfmt : unsigned(4 downto 0) := (others => '0');
   signal vposexp : unsigned(3 downto 0) := (others => '0');
   signal vtxidx : unsigned(9 downto 0) := (others => '0');
-  signal vbank : unsigned(3 downto 0) := (others => '0');
+  signal vbank : unsigned(5 downto 0) := (others => '0');
   -- the vertex array and the result buffer: four byte lanes each
   type lane8_t is array (0 to 3) of std_logic_vector(7 downto 0);
   signal va_we, rb_we : std_logic_vector(3 downto 0) := (others => '0');
   signal va_waddr, va_raddr : unsigned(11 downto 0) := (others => '0');
   signal va_wdata : std_logic_vector(7 downto 0) := (others => '0');
-  signal va_rd, rb_wd, rb_rd : lane8_t;
-  signal rb_waddr, rb_raddr : unsigned(12 downto 0) := (others => '0');
+  signal va_rd, rb_wd, rb_rd, sm_rd : lane8_t;      -- (rb_rd: the window's read; sm_rd: the unit's)
+  signal rb_waddr, rb_raddr : unsigned(14 downto 0) := (others => '0');   -- (rb_waddr: the unit's port, stores and loads)
   -- the stores and copies into the result buffer, two clocks from issue
   -- to their data (the converter's result, or the vertex array's word)
   type sd_t is record
     valid, copy, hi, isimm : std_logic;              -- (data: the converter's, a copy's, or imm)
     imm : std_logic_vector(7 downto 0);
-    entry : unsigned(9 downto 0);
-    boff : unsigned(4 downto 0);
+    addr : unsigned(16 downto 0);                    -- (the byte in the state memory)
     width : natural range 1 to 4;
   end record;
   constant SD_NONE : sd_t := (valid => '0', copy => '0', hi => '0', isimm => '0', imm => (others => '0'),
-                              entry => (others => '0'), boff => (others => '0'), width => 1);
+                              addr => (others => '0'), width => 1);
   signal sd_a, sd_b : sd_t := SD_NONE;
   -- the loads into T, two clocks from issue to the vertex array's word
   type vd_t is record
@@ -538,6 +552,40 @@ architecture rtl of mcp is
     cvc : natural range 0 to 15;
   end record;
   signal vd_a, vd_b : vd_t := (valid => '0', dst => 0, cvc => 0);
+
+  -- MCP-4: the pointers (word addresses in the state memory), each with a
+  -- value still to come or not; the loop counters and what they start from
+  type ptr_t is array (1 to 4) of unsigned(14 downto 0);
+  signal ptr : ptr_t := (others => (others => '0'));
+  signal pendp : std_logic_vector(4 downto 1) := (others => '0');
+  type cnt_t is array (0 to 3) of unsigned(11 downto 0);
+  signal lcnt, lrld : cnt_t := (others => (others => '0'));
+  -- a load from the state memory (EIN), three clocks from issue to its word
+  -- (the address registered, the block RAM, its output register)
+  type ld_t is record
+    valid, hi : std_logic;                           -- (hi: a 16-bit value's upper half of the word)
+    dst : natural range 0 to 15;
+    fmt : natural range 0 to 3;
+  end record;
+  constant LD_NONE : ld_t := (valid => '0', hi => '0', dst => 0, fmt => 0);
+  signal ld_a, ld_b, ld_c : ld_t := LD_NONE;
+  -- the vertex array's word into F (VINW) or half of it into a pointer
+  -- (PGET), two clocks from issue
+  type vl_t is record
+    valid, toptr, hi : std_logic;
+    dst : natural range 0 to 15;
+  end record;
+  constant VL_NONE : vl_t := (valid => '0', toptr => '0', hi => '0', dst => 0);
+  signal vl_a, vl_b : vl_t := VL_NONE;
+  -- PIDX: the converter's integer onto a pointer, two clocks from issue
+  type px_t is record
+    valid : std_logic;
+    dst : natural range 1 to 4;
+    base : unsigned(14 downto 0);
+  end record;
+  constant PX_NONE : px_t := (valid => '0', dst => 1, base => (others => '0'));
+  signal px_a, px_b : px_t := PX_NONE;
+  signal seq_base : unsigned(16 downto 0) := (others => '0');   -- VOUTC's entry or pointer, as a byte address
 
   -- programs
   signal pm_we : std_logic := '0';
@@ -605,16 +653,16 @@ begin
     va_ram : entity work.mcp_ram generic map (AW => 12, DW => 8)
       port map (clock => clock, we => va_we(j), waddr => va_waddr, wdata => va_wdata,
                 raddr => va_raddr, rdata => va_rd(j));
-    rb_ram : entity work.mcp_ram generic map (AW => 13, DW => 8)
-      port map (clock => clock, we => rb_we(j), waddr => rb_waddr, wdata => rb_wd(j),
-                raddr => rb_raddr, rdata => rb_rd(j));
+    sm_ram : entity work.mcp_sram generic map (AW => 15, DW => 8)
+      port map (clock => clock, a_we => rb_we(j), a_addr => rb_waddr, a_wdata => rb_wd(j),
+                a_rdata => sm_rd(j), b_addr => rb_raddr, b_rdata => rb_rd(j));
   end generate;
   rb_raddr <= vbank & fastio_addr(10 downto 2);
 
   rd_new <= cs and fastio_read and ((not last_rd) or b2l(fastio_addr /= last_addr));
   wr_new <= cs and fastio_write and ((not last_wr) or b2l(fastio_addr /= last_addr));
   busy <= b2l(qcount /= 0) or prog or b2l(pendf /= x"0000") or pend_cond or pend_mint or seq_active
-          or sd_a.valid or sd_b.valid or b2l(rb_we /= "0000");
+          or sd_a.valid or sd_b.valid or b2l(rb_we /= "0000") or b2l(pendp /= "0000");
 
   process (clock)
     variable cmd : cmd_t;
@@ -649,6 +697,12 @@ begin
     variable skipn : natural range 0 to 15;
     variable cc : std_logic_vector(7 downto 0);
     variable target : unsigned(9 downto 0);
+    -- MCP-4
+    variable pp : std_logic_vector(4 downto 1);          -- pendp as this clock leaves it
+    variable jt : unsigned(8 downto 0);                  -- PLOOP's, PJUMP's entry
+    variable lw : std_logic_vector(31 downto 0);
+    variable lh : std_logic_vector(15 downto 0);
+    variable a17 : signed(16 downto 0);
 
     function bit_of(i : integer) return std_logic_vector is
       variable v : std_logic_vector(15 downto 0) := (others => '0');
@@ -751,6 +805,10 @@ begin
     procedure dispatch(cm : cmd_t; in_prog : boolean; r : out integer) is
       variable d, s, mf, t, cop : integer;
       variable rv : integer;              -- (an out parameter can't be read in Vivado)
+      variable u4, ps, fmt : integer;     -- MCP-4: VOUT's pointer; PSET's source; a format
+      variable pk : integer range 1 to 4;
+      variable off8 : unsigned(7 downto 0);
+      variable n15 : unsigned(14 downto 0);
     begin
       rv := X_OK;
       stall := false;
@@ -806,8 +864,7 @@ begin
             sd_a.hi <= '0';
             sd_a.isimm <= '1';
             sd_a.imm <= cc;
-            sd_a.entry <= vtxidx;
-            sd_a.boff <= to_unsigned(30, 5);
+            sd_a.addr <= "00" & vtxidx & to_unsigned(30, 5);
             sd_a.width <= 1;
           end if;
         elsif cm.op = C_VPASS then                       -- the attribute words, a sequence of copies
@@ -828,8 +885,41 @@ begin
         end if;
       elsif cm.form = "01" then
         mf := to_integer(cm.op(3 downto 0));
-        if mf >= 14 then                                 -- (PRUN in a program, form 15)
+        if mf = 14 then                                  -- (PRUN in a program)
           rv := X_BAD;
+        elsif mf = 15 and d = 0 then                     -- PSET with no pointer: the list
+          if cm.v(31) = '1' then                         -- VINIDX moves on (a word address here)
+            if unsigned(cm.v(30 downto 16)) /= 0 then
+              rv := X_BAD;
+            else
+              vinidx <= vinidx + unsigned(cm.v(13 downto 2));
+            end if;
+          elsif unsigned(cm.v(30 downto 21)) /= 0 or cm.v(15 downto 14) /= "00" then
+            rv := X_BAD;
+          else
+            vinidx <= unsigned(cm.v(13 downto 2));
+            vfmt <= unsigned(cm.v(20 downto 16));
+          end if;
+        elsif mf = 15 then                               -- PSET: the pointers in the mask d
+          ps := to_integer(unsigned(cm.v(26 downto 24)));
+          n15 := unsigned(cm.v(14 downto 0));
+          if ps > 4 or cm.v(30 downto 27) /= "0000" or (ps /= 0 and cm.v(31) = '1') then
+            rv := X_BAD;
+          elsif (pp and std_logic_vector(cm.regs(7 downto 4))) /= "0000" or (ps /= 0 and pp(ps) = '1') then
+            stall := true;
+          else
+            for k in 1 to 4 loop
+              if cm.regs(3 + k) = '1' then
+                if cm.v(31) = '1' then
+                  ptr(k) <= ptr(k) + n15;
+                elsif ps /= 0 then
+                  ptr(k) <= ptr(ps) + n15;
+                else
+                  ptr(k) <= n15;
+                end if;
+              end if;
+            end loop;
+          end if;
         else
           case mf is
             when 11 => cop := 16#13#;                    -- FRECIP
@@ -903,8 +993,11 @@ begin
               seq_vd <= d mod 4;
             end if;
           when W_VOUT =>                                 -- Fs in format d at byte 2t: the converter
-            if d > 5 or ((d = 0 or d = 5) and t mod 2 = 1) then
+            u4 := to_integer(unsigned(cm.v(3 downto 0)));  -- (0: the entry; 1-4: from a pointer)
+            if d > 5 or ((d = 0 or d = 5) and t mod 2 = 1) or u4 > 4 then
               rv := X_BAD;
+            elsif u4 /= 0 and pp(u4) = '1' then
+              stall := true;
             else
               case d is
                 when 0 | 1 => cop := CV_RAW;
@@ -918,15 +1011,19 @@ begin
                 sd_a.valid <= '1';
                 sd_a.copy <= '0';
                 sd_a.hi <= b2l(d = 1);
-                sd_a.entry <= vtxidx;
-                sd_a.boff <= to_unsigned(2 * t, 5);
+                if u4 = 0 then
+                  sd_a.addr <= "00" & vtxidx & to_unsigned(2 * t, 5);
+                else
+                  sd_a.addr <= (ptr(u4) & "00") + to_unsigned(2 * t, 5);
+                end if;
                 if d = 0 or d = 5 then sd_a.width <= 4; else sd_a.width <= 2; end if;
               end if;
             end if;
           when W_VOUTC =>                                -- Vs as four bytes: a sequence of stores
-            if t mod 2 = 1 then
+            u4 := to_integer(unsigned(cm.v(3 downto 0)));
+            if t mod 2 = 1 or u4 > 4 then
               rv := X_BAD;
-            elsif (pv and vmask(s)) /= x"0000" then
+            elsif (pv and vmask(s)) /= x"0000" or (u4 /= 0 and pp(u4) = '1') then
               stall := true;
             else
               seq_active <= '1';
@@ -935,6 +1032,123 @@ begin
               seq_op <= W_VOUTC;
               seq_vs <= s mod 4;
               seq_off <= t;
+              if u4 = 0 then
+                seq_base <= "00" & vtxidx & "00000";
+              else
+                seq_base <= ptr(u4) & "00";
+              end if;
+            end if;
+          when W_EIN =>                                  -- Fd = the value at off8 from the word Pk points at
+            pk := 1 + to_integer(unsigned(cm.v(1 downto 0)));
+            off8 := cm.regs(3 downto 0) & unsigned(cm.v(7 downto 4));
+            if pv(d) = '1' or pp(pk) = '1' or sd_a.valid = '1' or sd_b.valid = '1' then
+              stall := true;                             -- (a store on its way has the port, and comes first)
+            else
+              if cm.v(3 downto 2) = "00" then
+                rb_waddr <= ptr(pk) + off8;
+              else
+                rb_waddr <= ptr(pk) + off8(7 downto 1);
+              end if;
+              ld_a.valid <= '1';
+              ld_a.hi <= off8(0);
+              ld_a.dst <= d;
+              ld_a.fmt <= to_integer(unsigned(cm.v(3 downto 2)));
+              pv(d) := '1';
+            end if;
+          when W_EOUT =>                                 -- the same place = Fd: the converter
+            pk := 1 + to_integer(unsigned(cm.v(1 downto 0)));
+            off8 := cm.regs(3 downto 0) & unsigned(cm.v(7 downto 4));
+            fmt := to_integer(unsigned(cm.v(3 downto 2)));
+            if pp(pk) = '1' then
+              stall := true;
+            else
+              case fmt is
+                when 2 => cop := CV_124;
+                when 3 => cop := CV_U16;
+                when others => cop := CV_RAW;
+              end case;
+              issue(cop, bit_of(d), x"00000000", rc, x"00000000", 0);
+              if not stall then
+                sd_a.valid <= '1';
+                sd_a.copy <= '0';
+                sd_a.hi <= b2l(fmt = 1);
+                if fmt = 0 then
+                  sd_a.addr <= (ptr(pk) & "00") + (off8 & "00");
+                  sd_a.width <= 4;
+                else
+                  sd_a.addr <= (ptr(pk) & "00") + (off8 & '0');
+                  sd_a.width <= 2;
+                end if;
+              end if;
+            end if;
+          when W_PGET =>                                 -- Pd = the 16-bit word at byte 2t of the record
+            if d < 1 or d > 4 then
+              rv := X_BAD;
+            elsif pp(d) = '1' then
+              stall := true;
+            else
+              va_raddr <= vinidx + to_unsigned(t / 2, 12);
+              vl_a.valid <= '1';
+              vl_a.toptr <= '1';
+              vl_a.hi <= b2l(t mod 2 = 1);
+              vl_a.dst <= d;
+              pp(d) := '1';
+            end if;
+          when W_VINW =>                                 -- Fd = the record's word t, as it is
+            if t > 7 then
+              rv := X_BAD;
+            elsif pv(d) = '1' then
+              stall := true;
+            else
+              va_raddr <= vinidx + to_unsigned(t, 12);
+              vl_a.valid <= '1';
+              vl_a.toptr <= '0';
+              vl_a.hi <= '0';
+              vl_a.dst <= d;
+              pv(d) := '1';
+            end if;
+          when W_PIDX =>                                 -- Pd = Ps + int(Ft): the converter's s16
+            if d < 1 or d > 4 or s > 4 then
+              rv := X_BAD;
+            elsif pp(d) = '1' or (s /= 0 and pp(s) = '1') then
+              stall := true;
+            else
+              issue(CV_S16, bit_of(t), x"00000000", rb, x"00000000", 0);
+              if not stall then
+                px_a.valid <= '1';
+                px_a.dst <= d;
+                if s = 0 then
+                  px_a.base <= (others => '0');
+                else
+                  px_a.base <= ptr(s);
+                end if;
+                pp(d) := '1';
+              end if;
+            end if;
+          when W_PCNT =>                                 -- Cd = and starts from (s << 8 | t << 4 | u)
+            if d > 3 then
+              rv := X_BAD;
+            else
+              lcnt(d) <= cm.regs(3 downto 0) & unsigned(cm.v(7 downto 0));
+              lrld(d) <= cm.regs(3 downto 0) & unsigned(cm.v(7 downto 0));
+            end if;
+          when W_PLOOP | W_PJUMP =>                      -- in a program: on at the entry (s << 8 | t << 4 | u)
+            if cm.regs(3 downto 1) /= "000" or (cm.op = W_PLOOP and d > 3) then
+              rv := X_BAD;
+            elsif in_prog then
+              jt := cm.regs(0) & unsigned(cm.v(7 downto 0));
+              if cm.op = W_PJUMP then                    -- if MCOND and d is not 0, or d is 0
+                if d /= 0 and pcd = '1' then
+                  stall := true;
+                elsif d = 0 or (unsigned(mcv(3 downto 0)) and cm.regs(7 downto 4)) /= 0 then
+                  rv := X_JUMP;
+                end if;
+              elsif lcnt(d) = 1 then                     -- PLOOP: the last time round: Cd starts over
+                lcnt(d) <= lrld(d);
+              else
+                lcnt(d) <= lcnt(d) - 1;
+                rv := X_JUMP;
+              end if;
             end if;
           when 0 => issue(16#01#, bit_of(d) or bit_of(s) or bit_of(t), ra, rb, rc, d);  -- FADD3
           when 1 => issue(16#02#, bit_of(d) or bit_of(s) or bit_of(t), ra, rb, rc, d);  -- FSUB3
@@ -969,6 +1183,13 @@ begin
       sd_a <= SD_NONE;
       vd_b <= vd_a;
       vd_a.valid <= '0';
+      ld_c <= ld_b;
+      ld_b <= ld_a;
+      ld_a.valid <= '0';
+      vl_b <= vl_a;
+      vl_a.valid <= '0';
+      px_b <= px_a;
+      px_a.valid <= '0';
 
       -- the commands the bus brings (one access a clock: at most one command)
       enq := false;
@@ -998,7 +1219,14 @@ begin
           elsif sa = x"0D" then
             vtxidx(9 downto 8) <= fastio_wdata(1 downto 0);
           elsif sa = x"0E" then
-            vbank <= fastio_wdata(3 downto 0);
+            vbank <= fastio_wdata(5 downto 0);
+          elsif sa(7 downto 4) = x"1" then                 -- P1-P4, $010-$01F: 32 bits each, 15 of them kept
+            k := 1 + to_integer(sa(3 downto 2));
+            if sa(1 downto 0) = "00" then
+              ptr(k)(7 downto 0) <= fastio_wdata;
+            elsif sa(1 downto 0) = "01" then
+              ptr(k)(14 downto 8) <= fastio_wdata(6 downto 0);
+            end if;
           end if;
         elsif fastio_addr(11 downto 8) = "0001" then       -- the control page, $1xx
           if sa >= x"80" then                              -- register forms, $180 + opcode
@@ -1096,6 +1324,7 @@ begin
       tv := treg;
       tp := pendt;
       mv := mreg;
+      pp := pendp;
       if fm_done = '1' then                              -- (tags 16-31: T0-T15)
         k := to_integer(fm_tag(3 downto 0));
         if fm_tag(4) = '1' then
@@ -1151,7 +1380,7 @@ begin
         else
           wv := cv_r;
         end if;
-        rb_waddr <= sd_b.entry & sd_b.boff(4 downto 2);
+        rb_waddr <= sd_b.addr(16 downto 2);
         if sd_b.width = 4 then
           rb_we <= "1111";
           for j in 0 to 3 loop
@@ -1159,7 +1388,7 @@ begin
           end loop;
         elsif sd_b.width = 2 then
           if sd_b.hi = '1' then wv(15 downto 0) := wv(31 downto 16); end if;
-          if sd_b.boff(1) = '0' then
+          if sd_b.addr(1) = '0' then
             rb_we <= "0011";
             rb_wd(0) <= wv(7 downto 0);
             rb_wd(1) <= wv(15 downto 8);
@@ -1169,8 +1398,8 @@ begin
             rb_wd(3) <= wv(15 downto 8);
           end if;
         else
-          rb_we(to_integer(sd_b.boff(1 downto 0))) <= '1';
-          rb_wd(to_integer(sd_b.boff(1 downto 0))) <= wv(7 downto 0);
+          rb_we(to_integer(sd_b.addr(1 downto 0))) <= '1';
+          rb_wd(to_integer(sd_b.addr(1 downto 0))) <= wv(7 downto 0);
         end if;
       end if;
       -- a load into T (VIN)
@@ -1254,8 +1483,7 @@ begin
               sd_a.valid <= '1';
               sd_a.copy <= '1';
               sd_a.hi <= '0';
-              sd_a.entry <= vtxidx;
-              sd_a.boff <= to_unsigned(4 * ((seq_off + u.wd) mod 8), 5);
+              sd_a.addr <= "00" & vtxidx & to_unsigned(4 * ((seq_off + u.wd) mod 8), 5);
               sd_a.width <= 4;
             else
               c_start <= '1';
@@ -1269,8 +1497,7 @@ begin
                 sd_a.valid <= '1';
                 sd_a.copy <= '0';
                 sd_a.hi <= '0';
-                sd_a.entry <= vtxidx;
-                sd_a.boff <= to_unsigned(2 * seq_off + u.sk, 5);
+                sd_a.addr <= seq_base + to_unsigned(2 * seq_off + u.sk, 5);
                 sd_a.width <= 1;
               else
                 c_tag <= to_unsigned(16 + u.dst, 8);
@@ -1341,6 +1568,10 @@ begin
                   fp <= target(8 downto 0);
                   refill <= '1';
                 end if;
+              elsif res = X_JUMP then                      -- PLOOP, PJUMP: on at jt
+                pc <= jt;
+                fp <= jt;
+                refill <= '1';
               elsif res = X_END then
                 cnt := ppass + 1;
                 if cnt = ptotal then
@@ -1394,8 +1625,46 @@ begin
         qhead <= qhead + 1;
       end if;
 
+      -- MCP-4's loads land, after the clock's command has been looked at:
+      -- nothing uses one before the clock after it (no path from the memory
+      -- into a command issuing now). The state memory's word (EIN):
+      if ld_c.valid = '1' then
+        lw := sm_rd(3) & sm_rd(2) & sm_rd(1) & sm_rd(0);
+        if ld_c.hi = '1' then lh := lw(31 downto 16); else lh := lw(15 downto 0); end if;
+        case ld_c.fmt is
+          when 0 => fv(ld_c.dst) := lw;
+          when 1 => fv(ld_c.dst) := lh & x"0000";                        -- FP32's top half
+          when 2 =>                                                      -- s16 12.4
+            a17 := abs(resize(signed(lh), 17));
+            fv(ld_c.dst) := i2f(lh(15), unsigned(a17(15 downto 0)), 4);
+          when others => fv(ld_c.dst) := i2f('0', unsigned(lh), 16);     -- u16 x 2^-16
+        end case;
+        pv(ld_c.dst) := '0';
+      end if;
+      -- the vertex array's word (VINW), or half of it into a pointer (PGET)
+      if vl_b.valid = '1' then
+        lw := va_rd(3) & va_rd(2) & va_rd(1) & va_rd(0);
+        if vl_b.toptr = '0' then
+          fv(vl_b.dst) := lw;
+          pv(vl_b.dst) := '0';
+        else
+          if vl_b.hi = '1' then
+            ptr(vl_b.dst) <= unsigned(lw(30 downto 16));
+          else
+            ptr(vl_b.dst) <= unsigned(lw(14 downto 0));
+          end if;
+          pp(vl_b.dst) := '0';
+        end if;
+      end if;
+      -- the converter's integer onto a pointer (PIDX)
+      if px_b.valid = '1' then
+        ptr(px_b.dst) <= px_b.base + unsigned(cv_r(14 downto 0));
+        pp(px_b.dst) := '0';
+      end if;
+
       f <= fv;
       pendf <= pv;
+      pendp <= pp;
       pend_cond <= pcd;
       pend_mint <= pmt;
       mcond_r <= mcv;
@@ -1443,6 +1712,15 @@ begin
         end if;
       end if;
 
+      -- the window written (MCP-4): a byte into the state memory, through the
+      -- unit's port (for when the unit is idle, as the vertex page is)
+      if wr_new = '1' and fastio_addr(11) = '1' then
+        rb_waddr <= vbank & fastio_addr(10 downto 2);
+        rb_we <= "0000";
+        rb_we(to_integer(fastio_addr(1 downto 0))) <= '1';
+        rb_wd(to_integer(fastio_addr(1 downto 0))) <= std_logic_vector(fastio_wdata);
+      end if;
+
       -- MRESET: everything back to its start but the program memory's contents
       if wr_new = '1' and fastio_addr = x"107" then
         f <= (others => (others => '0'));
@@ -1476,6 +1754,17 @@ begin
         sd_b <= SD_NONE;
         vd_a.valid <= '0';
         vd_b.valid <= '0';
+        ptr <= (others => (others => '0'));
+        pendp <= (others => '0');
+        lcnt <= (others => (others => '0'));
+        lrld <= (others => (others => '0'));
+        ld_a <= LD_NONE;
+        ld_b <= LD_NONE;
+        ld_c <= LD_NONE;
+        vl_a <= VL_NONE;
+        vl_b <= VL_NONE;
+        px_a <= PX_NONE;
+        px_b <= PX_NONE;
         rb_we <= "0000";
         c_start <= '0';
         c_abort <= '1';                                  -- (the core drops what is in flight)
@@ -1494,7 +1783,7 @@ begin
   -- the byte at the address being read
   process (fastio_addr, f, flatch, mint_r, mlatch, mflags_r, mcond_r, mctrl_x, qcount,
            overrun, badop, aborted, prog, busy, mpptr, mpcnt, cntlatch, mperr, mplimit,
-           pm_rdata, plat, rb_rd, vinptr, vinidx, vfmt, vposexp, vtxidx, vbank)
+           pm_rdata, plat, rb_rd, vinptr, vinidx, vfmt, vposexp, vtxidx, vbank, ptr)
     variable v : unsigned(7 downto 0);
     variable k : integer;
     variable fv : std_logic_vector(31 downto 0);
@@ -1512,7 +1801,11 @@ begin
         when x"09" => v := "0000" & vposexp;
         when x"0C" => v := vtxidx(7 downto 0);
         when x"0D" => v := "000000" & vtxidx(9 downto 8);
-        when x"0E" => v := "0000" & vbank;
+        when x"0E" => v := "00" & vbank;
+        when x"10" | x"14" | x"18" | x"1C" =>
+          v := ptr(1 + to_integer(fastio_addr(3 downto 2)))(7 downto 0);
+        when x"11" | x"15" | x"19" | x"1D" =>
+          v := '0' & ptr(1 + to_integer(fastio_addr(3 downto 2)))(14 downto 8);
         when others => v := x"00";
       end case;
     elsif fastio_addr(11 downto 8) = "0001" then

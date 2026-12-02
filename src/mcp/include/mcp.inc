@@ -117,6 +117,27 @@ MCP_VPASS   = $1b               ;   the vertex's attribute words into the entry 
 MCP_VEND    = $1e               ;   the entry done: VTXIDX advances
 MCP_VCLIP   = $1c               ;   Vs's clip codes into MCOND and the entry's byte 30
 MCPW_PSKIP  = $28               ; (in a program) skip t commands if MCOND and (d << 4 | s)
+
+; MCP-4 (MVER $04; src/mcp/MCP4.md): the state memory, pointers, loops. The
+; wide forms' second byte is t << 4 | u here: u is the fourth field.
+MCPM_PSET   = 15                ; the pointers in the mask d = v's n (bits 0-23) + nothing,
+                                ;   + Ps (MCP_PSET_FROM * s), or + themselves (MCP_PSET_REL);
+                                ;   d = 0: the list, VINIDX = bits 0-13, VFMT = bits 16-20
+MCP_PSET_REL  = $80000000
+MCP_PSET_FROM = $01000000
+MCPW_EIN    = $29               ; Fd = the value at (s << 4 | t) places from the word P(1 + (u & 3))
+                                ;   points at, in format u >> 2 (MCPE_*)
+MCPW_PGET   = $2a               ; Pd = the 16-bit word at byte 2t of the record at VINIDX
+MCPW_PIDX   = $2b               ; Pd = Ps + int(Ft) (s = 0: int(Ft) alone), as VOUT's s16
+MCPW_VINW   = $2c               ; Fd = the record's word t, as it is
+MCPW_EOUT   = $2d               ; EIN's place = Fd, in EIN's formats
+MCPW_PCNT   = $2e               ; counter Cd = and starts over from (s << 8 | t << 4 | u)
+MCPW_PLOOP  = $2f               ; (in a program) Cd one less; not 0 yet: on at entry (s << 8 | t << 4 | u)
+MCPW_PJUMP  = $30               ; (in a program) on at that entry if MCOND and d, or always (d = 0)
+MCPE_FP32   = 0                 ; EIN's and EOUT's formats: FP32,
+MCPE_HALF   = 1                 ;   its top half,
+MCPE_S12_4  = 2                 ;   s16 12.4,
+MCPE_U16    = 3                 ;   u16 x 2^-16
 MCPV_F32    = 0                 ; VOUT's formats: FP32 (4 bytes)
 MCPV_F32HI  = 1                 ;   FP32's top half
 MCPV_S12_4  = 2                 ;   s16 x 16
@@ -132,6 +153,10 @@ MCP_VPOSEXP = MCP + 9           ;   s16 positions x 2^-n
 MCP_VTXIDX  = MCP + $c          ;   2 bytes: the entry the stores go to
 MCP_VBANK   = MCP + $e          ;   which 2 KB of the result buffer the window shows
 MCP_VOUTWIN = MCP + $800        ; the window: 64 entries of 32 bytes
+MCP_P1      = MCP + $10         ; (MCP-4) P1-P4, 4 bytes each: word addresses in the state memory
+MCP_P2      = MCP + $14         ;   (the window shows the state memory, VBANK 0-63 of it, and is
+MCP_P3      = MCP + $18         ;   written too)
+MCP_P4      = MCP + $1c
 
 ; The standard vertex programs (MCP3.md, "The standard program"), as data
 ; for MPLOAD: set MPPTR to the first entry, write the bytes to MCP_MPLOAD,

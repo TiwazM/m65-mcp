@@ -82,8 +82,61 @@ static int vertex_wide(int *regs, int *r2)
     if (op == MCPW_VIN && R(6)) *r2 = (int)(R(3) << 4);
     if (op == MCPW_VOUT && R(6)) *regs = (int)(R(6) << 4 | (*regs & 15));
     if (op != MCPW_VIN && R(4)) *r2 &= 0xE0;
+    if (stage >= 6 && op != MCPW_VIN && R(2))             /* (stage 6: through a pointer; now and then one there is not) */
+        *r2 |= (int)(R(12) ? 1 + R(4) : R(16));
     return op;
 }
+
+/* (stage 6) a PSET's operand that mostly makes sense: a small step forward
+ * or back, or any number; alone, from a pointer, or onto the pointers
+ * themselves; now and then a bit that makes it a reserved command. For the
+ * list (no pointer named): an address and a format, or a step. */
+static uint32_t pset_v(int d)
+{
+    uint32_t n = R(3) ? R(64) : R(2) ? (0x1000000 - R(64)) & 0xFFFFFF : R(0x1000000);
+    uint32_t v = n;
+    if (!d) v = R(2) ? (R(16384) | R(32) << 16) : (R(2) ? R(64) : 0x10000 - R(64)) | MCP_PSET_REL;
+    else if (R(3) == 0) v |= (1 + R(4)) << 24;
+    else if (R(2)) v |= MCP_PSET_REL;
+    if (R(20) == 0) v ^= 1u << (14 + R(18));
+    return v;
+}
+
+/* (stage 6) one of MCP-4's wide forms: EIN, PGET, PIDX, VINW, EOUT, PCNT,
+ * PLOOP, PJUMP. at: the entry it will stand at in a program (-1: none);
+ * loops and jumps go to entries near it, counts are small (0 is 4,096:
+ * MPLIMIT ends that). */
+static int mcp4_wide(int *regs, int *r2, int at)
+{
+    int op = MCPW_EIN + (int)R(8);
+    switch (op) {
+    case MCPW_PGET:
+        if (R(10)) *regs = (int)((1 + R(4)) << 4 | (*regs & 15));
+        break;
+    case MCPW_PIDX:
+        if (R(10)) *regs = (int)((1 + R(4)) << 4 | R(5));
+        break;
+    case MCPW_VINW:
+        if (R(10)) *r2 &= 0x7F;
+        break;
+    case MCPW_PCNT:
+        if (R(10)) { *regs = (int)(R(4) << 4); *r2 = (int)R(6); }
+        break;
+    case MCPW_PLOOP: case MCPW_PJUMP: {
+        int e = at >= 0 ? at - 12 + (int)R(20) : (int)R(512);
+        if (e < 0) e = 0;
+        if (e > 511) e = 511;
+        if (R(30) == 0) e |= 0x200 << R(3);
+        int d = op == MCPW_PLOOP ? (int)(R(12) ? R(4) : R(16)) : (int)(R(4) ? 1u << R(4) : R(4) ? 0 : R(16));
+        *regs = d << 4 | e >> 8;
+        *r2 = e & 255;
+        break;
+    }
+    default: break;                                       /* EIN, EOUT: any pointer, format and offset */
+    }
+    return op;
+}
+static int cur_entry = -1;                  /* the entry a program's command is being made for */
 
 /* (stage 4) a vertex register form (stage 5: VCLIP too) */
 static int vertex_reg(void)
@@ -143,6 +196,18 @@ static int cmd_bytes(uint8_t *b, int for_prog)
         b[3] = (uint8_t)(R(16) << 4);
         return 4;
     }
+    if (stage >= 6 && R(5) == 0) {                         /* (stage 6: MCP-4's wide forms, by every path) */
+        int r2 = (int)R(256);
+        b[0] = 0x90; b[1] = (uint8_t)mcp4_wide(&regs, &r2, for_prog ? cur_entry : -1); b[2] = (uint8_t)regs;
+        b[3] = (uint8_t)r2;
+        return 4;
+    }
+    if (stage >= 6 && R(12) == 0) {                        /* (stage 6: PSET) */
+        v = pset_v(regs >> 4);
+        b[0] = 0x80 + MCPM_PSET; b[1] = (uint8_t)regs;
+        for (int k = 0; k < 4; k++) b[2 + k] = (uint8_t)(v >> (8 * k));
+        return 6;
+    }
     if (stage >= 4 && R(6) == 0) {                         /* (stage 4: the vertex path, by every path) */
         int r2 = (int)(R(16) << 4);
         b[0] = 0x90; b[1] = (uint8_t)vertex_wide(&regs, &r2); b[2] = (uint8_t)regs; b[3] = (uint8_t)r2;
@@ -194,7 +259,7 @@ static void checkpoint(void)
     Rd(0x100, mcp_status(&m));
     Rd(0x103, 0);
     Rd(0x101, 0x4D);
-    Rd(0x102, stage >= 4 ? 0x03 : stage >= 1 ? 0x02 : 0x01);   /* (stage 5: MVER still $03) */
+    Rd(0x102, stage >= 6 ? 0x04 : stage >= 4 ? 0x03 : stage >= 1 ? 0x02 : 0x01);   /* (stage 5: MVER still $03) */
     if (stage >= 1) {
         Rd(0x10C, m.mpptr & 255);
         Rd(0x10D, m.mpptr >> 8);
@@ -211,6 +276,24 @@ static void checkpoint(void)
         mcp_vreg_write(&m, 0x0E, (uint8_t)(e >> 6));
         for (int k = 0; k < 32; k++) Rd(0x800 + (e & 63) * 32 + k, mcp_window_read(&m, (e & 63) * 32 + k));
     }
+    if (stage >= 6) {                                     /* the pointers, and the words they point at */
+        for (int k = 0x10; k < 0x20; k++) Rd(k, mcp_vreg_read(&m, k));
+        for (int p = 1; p <= 4; p++) {
+            int at = (int)(m.p[p] * 4);
+            W(0x00E, at >> 11);
+            mcp_vreg_write(&m, 0x0E, (uint8_t)(at >> 11));
+            for (int k = 0; k < 8; k++)
+                Rd(0x800 + ((at + k) & 2047), mcp_window_read(&m, (at + k) & 2047));
+        }
+    }
+}
+
+/* (stage 6) programs loop: a limit that ends them in a time the bench has */
+static void limit6(void)
+{
+    if (stage < 6) return;
+    for (int b = 0; b < 3; b++) W(0x114 + b, 2000 >> (8 * b));
+    m.mplimit = 2000;
 }
 
 /* a program into program memory at a random place, through MPLOAD */
@@ -224,14 +307,38 @@ static void load_program(void)
     W(0x10D, at >> 8);
     m.mpptr = (uint16_t)(at & 511);
     int swapped = -1;                                     /* (the regs of an FXCHG just loaded) */
+    int newptr = 0, compared = 0;                         /* (stage 6: a pointer just written; an FCMP just loaded) */
     for (int i = 0; i < len; i++) {
         uint8_t b[6];
+        cur_entry = at + i;
         int n = cmd_bytes(b, 1);
         if (stage >= 3 && swapped >= 0 && R(2)) {         /* (stage 3: right after an FXCHG, a read of */
             b[0] = (uint8_t)(R(2) ? MCP_FADD : MCP_FMOVE);  /*  what it swapped, in the clock it lands) */
             b[1] = (uint8_t)(R(2) ? swapped : (swapped >> 4 | (swapped & 15) << 4));
             n = 2;
         }
+        if (stage >= 6 && newptr && R(3)) {               /* (stage 6: right after a pointer is written, a load or */
+            b[0] = 0x90;                                  /*  a store through it, before its value can be in) */
+            b[1] = (uint8_t)(R(2) ? MCPW_EIN : R(3) ? MCPW_EOUT : MCPW_VOUT);
+            b[2] = (uint8_t)R(256);
+            b[3] = (uint8_t)(b[1] == MCPW_VOUT ? R(8) << 5 | (uint32_t)newptr
+                             : R(4) << 4 | R(4) << 2 | (uint32_t)(newptr - 1));
+            if (b[1] == MCPW_VOUT) b[2] = (uint8_t)(R(2) << 4 | R(16));     /* (FP32 or its top half) */
+            n = 4;
+        } else if (stage >= 6 && compared && R(3)) {      /* (and right after an FCMP, a jump on it) */
+            int e = at + i - 6 + (int)R(14);
+            if (e < 0) e = 0;
+            if (e > 511) e = 511;
+            b[0] = 0x90; b[1] = MCPW_PJUMP; b[2] = (uint8_t)((1u << R(3)) << 4 | (uint32_t)e >> 8); b[3] = (uint8_t)e;
+            n = 4;
+        }
+        newptr = 0;
+        if (n == 4 && b[0] == 0x90 && (b[1] == MCPW_PGET || b[1] == MCPW_PIDX) && b[2] >> 4 >= 1 && b[2] >> 4 <= 4)
+            newptr = b[2] >> 4;
+        if (n == 6 && b[0] == 0x80 + MCPM_PSET && b[1] >> 4)
+            for (int k = 0; k < 4; k++)
+                if (b[1] >> (4 + k) & 1) newptr = k + 1;
+        compared = (n == 2 && b[0] == MCP_FCMP) || (n == 6 && b[0] == 0x80 + 7);
         swapped = n == 2 && b[0] == MCP_FXCHG ? b[1] : -1;
         if (i == len - 1 && R(4) && !at_end) { b[0] = MCP_PEND; n = 2; }   /* (mostly ending a pass) */
         if (at_end && (b[0] == MCP_PEND || b[0] == MCP_PEXIT)) { b[0] = MCP_FADD; n = 2; }
@@ -266,10 +373,12 @@ int main(int argc, char **argv)
     stage = argc > 3 ? atoi(argv[3]) : 3;
     g ^= (uint64_t)seed * 0x2545F4914F6CDD1Dull;
     m.stage = stage;
+    m.sbits = stage >= 6 ? 17 : 0;                        /* (MCP-4: the state memory is 128 KB) */
     mcp_reset(&m);
+    limit6();
     checkpoint();
     for (long c = 0; c < ncmd; c++) {
-        int k = (int)R(stage >= 4 ? 132 : stage >= 2 ? 120 : stage >= 1 ? 112 : 100);
+        int k = (int)R(stage >= 6 ? 142 : stage >= 4 ? 132 : stage >= 2 ? 120 : stage >= 1 ? 112 : 100);
         int op, regs = (int)R(256);
         uint32_t v = pick();
         if (k < 38) {                                     /* a register form */
@@ -282,6 +391,7 @@ int main(int argc, char **argv)
         } else if (k < 68) {                              /* a memory form (not PRUN) */
             int mf = R(10) ? (int)R(14) : (int)R(16), d = (int)R(16);
             if (stage >= 1 && mf == MCPM_PRUN) mf = 15;
+            if (stage >= 6 && mf == 15 && R(8)) v = pset_v(d);
             int a = 0x400 + mf * 64 + d * 4;
             if (R(8)) {
                 for (int b = 0; b < 3; b++) {
@@ -327,6 +437,7 @@ int main(int argc, char **argv)
             mcp_reset(&m);
             sqn = 0;
             since_wait = 0;
+            limit6();
         } else if (k < 102) {                             /* (stage 1) a program loaded */
             load_program();
         } else if (k < 108) {                             /* (stage 1) PRUN */
@@ -351,7 +462,7 @@ int main(int argc, char **argv)
                 for (int b = 0; b < 4; b++) sq[sqn++] = (uint8_t)(v >> (8 * b));
             }
         } else if (k < 110) {                             /* (stage 1) MPLIMIT, while idle */
-            uint32_t lim = R(3) == 0 ? 0 : R(2) ? 1 + R(300) : 0x100000;
+            uint32_t lim = stage >= 6 ? (R(2) ? 1 + R(300) : 2000) : R(3) == 0 ? 0 : R(2) ? 1 + R(300) : 0x100000;
             I();
             for (int b = 0; b < 3; b++) W(0x114 + b, (int)(lim >> (8 * b)));
             m.mplimit = lim;
@@ -361,8 +472,9 @@ int main(int argc, char **argv)
             int wop = stage >= 3 && R(2) ? vector_op() : R(4) ? (int)R(5) : R(2) ? 5 + (int)R(4) : (int)R(0x80);
             int r2 = (int)(R(16) << 4);
             if (stage >= 4 && R(3) == 0) wop = vertex_wide(&regs, &r2);
+            if (stage >= 6 && R(3) == 0) { r2 = (int)R(256); wop = mcp4_wide(&regs, &r2, -1); }
             int a = 0x200 + wop * 2;
-            if (R(10)) {
+            if (R(10) || stage >= 6) {
                 wbuf = (uint8_t)regs;
                 W(a, wbuf);
             }
@@ -391,6 +503,7 @@ int main(int argc, char **argv)
             mcp_vreg_write(&m, 0x05, (uint8_t)(at >> 8));
             for (int i = 0; i < n; i += 4) {
                 uint32_t w = R(3) ? pick() : rnd32();
+                if (stage >= 6 && R(3) == 0) w = R(256) | R(256) << 16;   /* (two pointers to where there is data) */
                 for (int j = 0; j < 4 && i + j < n; j++) {
                     W((int)R(4), (int)(w >> (8 * j)));
                     mcp_vin_write(&m, (uint8_t)(w >> (8 * j)));
@@ -402,12 +515,30 @@ int main(int argc, char **argv)
             I();
             W(a, regs);
             mcp_vreg_write(&m, a, (uint8_t)regs);
-        } else {                                          /* (stage 4) the result buffer, some of it */
+        } else if (k < 132) {                             /* (stage 4) the result buffer, some of it */
             I();
-            int bank = (int)R(16), at = (int)R(2048), n = 1 + (int)R(32);
+            int bank = (int)R(stage >= 6 ? 64 : 16), at = (int)R(2048), n = 1 + (int)R(32);
             W(0x00E, bank);
             mcp_vreg_write(&m, 0x0E, (uint8_t)bank);
             for (int i = 0; i < n; i++) Rd(0x800 + ((at + i) & 2047), mcp_window_read(&m, at + i));
+        } else if (k < 138) {                             /* (stage 6) the state memory written through the window: */
+            I();                                          /*  mostly where a pointer points, so that loads find it */
+            int p = (int)(R(3) ? m.p[1 + R(4)] * 4 + R(64) * 4 : R(0x20000)) & 0x1FFFC, n = 4 * (1 + (int)R(8));
+            W(0x00E, p >> 11);
+            mcp_vreg_write(&m, 0x0E, (uint8_t)(p >> 11));
+            for (int i = 0; i < n; i += 4) {
+                uint32_t w = R(3) ? pick() : rnd32();
+                for (int j = 0; j < 4; j++) {
+                    int off = (p + i + j) & 2047;
+                    W(0x800 + off, (int)(w >> (8 * j)));
+                    mcp_window_write(&m, off, (uint8_t)(w >> (8 * j)));
+                }
+            }
+        } else {                                          /* (stage 6) a pointer's register */
+            int a = 0x10 + (int)R(16);
+            I();
+            W(a, regs);
+            mcp_vreg_write(&m, a, (uint8_t)regs);
         }
         /* the stream's bytes, a few at a time, between the other paths' */
         for (int b = (int)R(7); b > 0 && sqn; b--) stream_byte();
