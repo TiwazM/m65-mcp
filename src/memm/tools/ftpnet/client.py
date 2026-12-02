@@ -1,6 +1,6 @@
 """client: in the container, what FTP clients see of the MEGA65's server.
 
-    python3 client.py basic | loss | again | held | idle | write | wloss | wheld | mounted | tight
+    python3 client.py basic | loss | again | held | idle | write | wloss | wheld | mounted | tight | auth | auth2
 
 ftptest.py runs it (docker exec). /ref has the files that were put on the SD
 card's image, so what the server sends can be compared byte for byte. Prints
@@ -335,6 +335,8 @@ def write():
     check("the listing is without them", "UP4096.BIN" not in names and "UP0.BIN" not in names and "UP1.BIN" in names, names)
     put(ftp, "/UP4096.BIN", 4096, seed="reborn", what="a name stored again after it was deleted")
     check("STOR without PASV: 425", *refused(ftp, "STOR /NOPASV.BIN", "425"))
+    check("no password set: settings cannot be stored over the network, 550", *refused_put(ftp, "/FTPD.CFG", 20, "550"))
+    check("nor under their name in small letters", *refused_put(ftp, "/ftpd.cfg", 20, "550"))
     # an upload the client breaks off with a reset: nothing of it is kept
     ftp.voidcmd("TYPE I")
     data = ftp.transfercmd("STOR /BROKEN.BIN")
@@ -428,6 +430,85 @@ def tight():
     ftp.quit()
 
 
+def open_only():
+    """connected, not logged in"""
+    ftp = ftplib.FTP()
+    ftp.connect(HOST, 21, timeout=60)
+    return ftp
+
+
+def from_elsewhere():
+    """a connection from an address of another network (ftptest.py has given the interface one): let in?"""
+    s = socket.socket()
+    s.settimeout(5)
+    s.bind(("10.66.0.1", 0))
+    try:
+        s.connect((HOST, 21))
+        s.close()
+        return True
+    except OSError:
+        return False
+
+
+def auth():
+    """the card has an FTPD.CFG now: USER=tiwaz, PASS=Fir tree 24"""
+    ftp = open_only()
+    check("with a password set: nothing before the login, 530", *refused(ftp, "PWD", "530"))
+    check("no listing either", *refused(ftp, "PASV", "530"))
+    try:
+        got = ftp.login("tiwaz", "wrong")
+    except ftplib.Error as e:
+        got = str(e)
+    check("a wrong password: 530", got.startswith("530"), got)
+    try:
+        got = ftp.login("someone", "Fir tree 24")
+    except ftplib.Error as e:
+        got = str(e)
+    check("a wrong name: 530", got.startswith("530"), got)
+    check("still nothing: 530", *refused(ftp, "PWD", "530"))
+    try:
+        got = ftp.login("tiwaz", "fir tree 24")
+    except ftplib.Error as e:
+        got = str(e)
+    check("the password in other letters, the third try: 421", got.startswith("421"), got)
+    time.sleep(1)
+    try:
+        ftp.pwd()
+        check("and the connection is closed", False, "it still answers")
+    except (OSError, EOFError, ftplib.Error) as e:
+        check("and the connection is closed", isinstance(e, (OSError, EOFError)) or str(e).startswith("421"), repr(e))
+    ftp = open_only()
+    check("the right name (in capitals) and password: 230", ftp.login("TIWAZ", "Fir tree 24").startswith("230"))
+    check("and then everything", fetch(ftp, "/FTPTEST/ONE.BIN") == ref("FTPTEST/ONE.BIN"))
+    names = ftp.nlst()
+    check("the settings are in the listing now", "FTPD.CFG" in names, names)
+    old = fetch(ftp, "/FTPD.CFG")
+    check("and can be fetched", b"PASS=Fir tree 24" in old, old)
+    put(ftp, "/AUTHED.BIN", 3000, what="a file stored after the login")
+    got = stor(ftp, "/FTPD.CFG", b"# changed over FTP\r\npass=Second word\r\nremote=yes\r\n")
+    check("new settings stored", got.startswith("226"), got)
+    ftp.quit()
+    r = sh(f"curl -sS --max-time 30 ftp://{HOST}/FTPTEST/ONE.BIN -o /tmp/anon.bin")
+    check("curl without a name: not let in", r.returncode != 0, r.returncode)
+    r = sh(f"curl -sS --max-time 30 -u 'tiwaz:Fir tree 24' ftp://{HOST}/FTPTEST/ONE.BIN -o /tmp/authed.bin")
+    check("curl with name and password", r.returncode == 0 and open("/tmp/authed.bin", "rb").read() == ref("FTPTEST/ONE.BIN"), r.stderr)
+    check("a client from another network is not let in", not from_elsewhere())
+
+
+def auth2():
+    """the server was started again: the settings stored over FTP count (any name, a new password, REMOTE=YES)"""
+    ftp = open_only()
+    try:
+        got = ftp.login("tiwaz", "Fir tree 24")
+    except ftplib.Error as e:
+        got = str(e)
+    check("after a new start the old password is wrong: 530", got.startswith("530"), got)
+    check("the new one, with any name: 230", ftp.login("whoever", "Second word").startswith("230"))
+    check("and the file stored before is there", fetch(ftp, "/AUTHED.BIN") == content("/AUTHED.BIN3000", 3000))
+    ftp.quit()
+    check("REMOTE=YES: a client from another network is let in", from_elsewhere())
+
+
 def refused_put(ftp, path, size, code):
     """a STOR that must not work: at once, or when the data has come"""
     got = stor(ftp, path, content(path, size))
@@ -436,7 +517,7 @@ def refused_put(ftp, path, size, code):
 
 try:
     {"basic": basic, "loss": loss, "again": again, "held": held, "idle": idle, "write": write, "wloss": wloss, "wheld": wheld, "mounted": mounted,
-     "tight": tight}[sys.argv[1]]()
+     "tight": tight, "auth": auth, "auth2": auth2}[sys.argv[1]]()
 except Exception as e:  # whatever a check did not expect: the part did not run through
     check(f"the part '{sys.argv[1]}' ran through", False, repr(e))
 print("DONE", flush=True)

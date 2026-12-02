@@ -194,6 +194,44 @@ def system_check(what):
         print(f"PASS {what}: fsck_msdos finds nothing wrong")
 
 
+def settings():
+    """a card with FTPD.CFG: a name and a password; then the settings a client stored, after a new start"""
+    stop()
+    make_card()                                                 # (a new card: the full one has no room)
+    docker("exec", CONTAINER, "rm", "-f", "/tmp/manifest")
+    open(WORK + "/ref/FTPD.CFG", "w", newline="").write("; who is let in\r\nUser=tiwaz\r\nPASS=Fir tree 24  \r\n")
+    r = docker("run", "--rm", "-e", "MTOOLS_SKIP_CHECK=1", "-v", f"{WORK}:/w", IMAGE, "sh", "-c",
+               f"mcopy -o -i /w/sd.img@@{part_offset()} /w/ref/FTPD.CFG ::/")
+    if r.returncode:
+        print(f"FAIL the settings file onto the card image: {r.stderr}")
+        failed.append("settings")
+        return
+    docker("exec", CONTAINER, "sh", "-c", "ip addr add 10.66.0.1/24 dev tap0")
+    start("-ram512", "-ethertap", f"tcp:127.0.0.1:{PORT}")
+    expect("a new start", ['WITH WRITING: RUN"FTPW"'])
+    m65("type", 'run"ftpw"~M')
+    if not expect("with FTPD.CFG on the card: the server says that a password is set",
+                  ["A PASSWORD IS SET (FTPD.CFG)", "ONLY FOR CLIENTS IN THIS NETWORK", "FTP://10.65.0.65 - ANY KEY STOPS THE SERVER"],
+                  after='RUN"FTPW"', last=None):
+        return
+    client("auth")
+    m65("type", " ")
+    expect("stopped", ["THE FTP SERVER HAS STOPPED."], after="CLIENT GONE")
+    m65("type", 'run"ftpw"~M')
+    if expect("started again: the settings stored by the client count",
+              ["A PASSWORD IS SET (FTPD.CFG)", "FOR CLIENTS IN ANY NETWORK (REMOTE=YES)", "FTP://10.65.0.65 - ANY KEY STOPS THE SERVER"],
+              after='RUN"FTPW"', last=None):
+        client("auth2")
+        card_check("the card with the settings")
+    m65("type", " ")
+    expect("and stopped", ["THE FTP SERVER HAS STOPPED."], after="CLIENT GONE")
+
+
+def part_offset():
+    mbr = open(WORK + "/sd.img", "rb").read(512)
+    return [struct.unpack("<I", mbr[454 + 16 * i:458 + 16 * i])[0] for i in range(4) if mbr[450 + 16 * i] in (0x0B, 0x0C)][0] * 512
+
+
 def tighten(holes=41):
     """every free cluster of the card image given to a file FILLER.BIN, but for some single ones far apart"""
     fc = fatcheck()
@@ -232,9 +270,8 @@ def tighten(holes=41):
 
 def make_card():
     """WORK/sd.img: Xemu's image with the test files (WORK/ref) on its FAT32"""
-    ref = WORK + "/ref"
-    shutil.rmtree(ref, ignore_errors=True)
-    os.makedirs(ref + "/FTPTEST/Sub Dir")
+    ref = WORK + "/ref"                                         # (kept if it is there: the container has it mounted)
+    os.makedirs(ref + "/FTPTEST/Sub Dir", exist_ok=True)
     rnd = random.Random(65)
     for name, size in (("BIG.BIN", 300000), ("FTPTEST/EMPTY.DAT", 0), ("FTPTEST/ONE.BIN", 1), ("FTPTEST/SECTOR.BIN", 512),
                        ("FTPTEST/EXACT.BIN", 4096), ("FTPTEST/A long name with spaces.bin", 70001),
@@ -292,6 +329,7 @@ def main():
             'FTP SERVER: RUN"FTP"'])
         m65("type", 'run"ftp"~M')
         up = ["FTPD 1.1 - THE SD CARD'S FILES FOR AN FTP CLIENT", "READING ONLY: NOTHING ON THE CARD CAN BE CHANGED",
+              "NO PASSWORD: ANYONE WHO CAN REACH IT IS LET IN", "ONLY FOR CLIENTS IN THIS NETWORK",
               re.compile(r"ASKING FOR AN ADDRESS \(DHCP\) \.+"), "FTP://10.65.0.65 - ANY KEY STOPS THE SERVER"]
         upw = [up[0], "READING AND WRITING: A CLIENT CAN STORE AND DELETE FILES"] + up[2:]
         if not expect("the server: an address from the DHCP server", up, after='RUN"FTP"', last=None):
@@ -345,6 +383,7 @@ def main():
                 system_check("the card when it is full")
                 m65("type", " ")
                 expect("and stopped again", ["THE FTP SERVER HAS STOPPED."], after="CLIENT GONE")
+                settings()
         docker("rm", "-f", CONTAINER)   # nobody at the other end
         m65("type", 'run"ftp"~M')
         expect("no DHCP server: it says so after five tries and ends", [

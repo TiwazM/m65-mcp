@@ -2378,6 +2378,8 @@ c_stor: lda mode
         lbeq c_readonly
         jsr resolve
         lbcc .name
+        jsr cfg_guard
+        lbcc .may
         jsr w_lookup
         cmp #2
         lbeq .nodir
@@ -2462,6 +2464,8 @@ c_stor: lda mode
 c_dele: lda mode
         lbeq c_readonly
         jsr resolve
+        lbcc .nofile
+        jsr cfg_guard
         lbcc .nofile
         jsr w_lookup
         cmp #4

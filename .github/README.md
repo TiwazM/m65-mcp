@@ -108,7 +108,8 @@ MCPLIB.MEM LOADED HIGH AT $60200, 1014 BYTES
 - **`FTPD.MEM`**, newer than release v1.2 and so not on its disk, is an
   FTP server for the SD card's files: `RUN"FTP"`, and a client on the
   network can list and fetch them until a key is pressed; `RUN"FTPW"`,
-  and it can also store and delete files. Reading runs in Xemu and on an
+  and it can also store and delete files. A file `FTPD.CFG` on the card
+  can set a name and a password. Reading runs in Xemu and on an
   R6 on a home network, where it sends 510 to 670 KB a second; writing
   has run there on the internal card, at about 580 ([`src/memm`](../src/memm/README.md), "FTPD").
 - **`MEMTEST`**, on the same disk, tests the 128 KB themselves: nine

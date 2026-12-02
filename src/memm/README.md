@@ -43,7 +43,7 @@ that release; it runs in Xemu and on an R6 (see "FTPD" below).
 | `memm.inc` | for a program (find a module, call it) and for a module (its header) |
 | `modules/hello.asm` | `HELLO.MEM`, a first module: three entries |
 | `modules/mcplib.asm` | `MCPLIB.MEM`, the M65-MCP SDK's library as a module |
-| `modules/ftpd.asm`, `modules/ftpdw.asm` | `FTPD.MEM`, an FTP server for the SD card's files (see "FTPD" below); the second file is its writing side |
+| `modules/ftpd.asm`, `modules/ftpdw.asm`, `modules/ftpdc.asm` | `FTPD.MEM`, an FTP server for the SD card's files (see "FTPD" below); the second file is its writing side, the third its settings and the login |
 | `examples/hello.asm` | a program that calls `HELLO` |
 | `examples/mcpdemo.asm` | a program that calculates with the MCP and prints through `MCPLIB` |
 | `examples/ftp.asm` | `FTP` and `FTPW`, the programs that start the FTP server |
@@ -169,6 +169,8 @@ card and delete files.
 ```
 FTPD 1.1 - THE SD CARD'S FILES FOR AN FTP CLIENT
 READING ONLY: NOTHING ON THE CARD CAN BE CHANGED
+NO PASSWORD: ANYONE WHO CAN REACH IT IS LET IN
+ONLY FOR CLIENTS IN THIS NETWORK
 ASKING FOR AN ADDRESS (DHCP) .
 FTP://192.168.1.65 - ANY KEY STOPS THE SERVER
 CLIENT 192.168.1.20
@@ -196,11 +198,46 @@ curl -T GAME.D81 ftp://192.168.1.65/            # a file onto the card (FTPW)
 lftp 192.168.1.65                               # or any other client, in passive mode
 ```
 
-Any user name and password will do, and none is needed.
+Any user name and password will do, and none is needed, unless the card
+has settings that say otherwise:
+
+### Its settings: FTPD.CFG
+
+A text file `FTPD.CFG` in the SD card's first directory, read when the
+server starts. Without it the server is as described so far.
+
+```
+; who is let in
+USER=tiwaz
+PASS=Fir tree 24
+REMOTE=YES
+```
+
+- **`PASS=`** sets a password. A client must then log in before the
+  server does anything for it: no listing, no file. Three wrong tries
+  and the connection is closed. The password is taken as written, small
+  and capital letters apart, up to 32 characters.
+- **`USER=`** is the name that goes with it, small or capital letters
+  alike. Without this line any name will do.
+- **`REMOTE=YES`** lets clients from other networks in. Without it the
+  server answers a connection only from the network it is in itself: the
+  one its address and the mask from the DHCP server describe. That is
+  the rule with or without the file.
+- A line an entry; lines that start with `;` or `#` are for the reader;
+  the first 512 bytes of the file count.
+- **Without a password the file is out of reach over the network**: not
+  listed, fetched, stored or deleted. Otherwise anyone could set a
+  password, or read the name. So the first one is made on a computer, or
+  on the card by other means. With a password, the client that has logged
+  in sees the file and can store a new one, which counts when the server
+  is started the next time.
+- FTP sends the password as it is, readable for whoever listens on the
+  network. It keeps the other people and devices of a home network out,
+  no more: this is not a server for a network one does not trust.
 
 | the client says | |
 |---|---|
-| `USER`, `PASS` | any |
+| `USER`, `PASS` | any, or the name and password of `FTPD.CFG` |
 | `PWD`, `CWD`, `CDUP` | the directory; paths with `/`, `.` and `..` |
 | `PASV`, `EPSV` | the data connection, opened by the client |
 | `LIST`, `NLST` | a directory, as `ls -l` writes it or the names only |
@@ -288,8 +325,9 @@ What to know about it:
   (`MEGADE~1.D81`). Every entry is dated 1 January 1980, because Hyppo
   does not pass the date on.
 - **Anyone on the network can read the card** while the server runs, and
-  with `FTPW` anyone can store files on it and delete files. There is no
-  password. That is why writing has its own program.
+  with `FTPW` anyone can store files on it and delete files, unless
+  `FTPD.CFG` sets a password. Clients from other networks are not let in
+  unless it says so. Writing has its own program all the same.
 - **Writing, what is not there:** no directories made or removed, no
   renaming, no appending. A name has at most 64 characters, of the ones
   FAT allows. A file is in at most 32 pieces: on a card whose free space
@@ -306,7 +344,7 @@ What to know about it:
 ### Its test
 
 `python3 -I src/memm/ftptest.py` runs the server in Xemu against a real
-TCP and real clients: 154 checks, all passing on 2026-12-02.
+TCP and real clients: 182 checks, all passing on 2026-12-02.
 
 - The other end of the cable is a Linux in a Docker container
   (`tools/ftpnet`): its kernel's TCP, `dnsmasq` as the DHCP server, and
@@ -345,6 +383,14 @@ and in thirty pieces, one that would need 33 (refused, nothing kept), and
 single clusters until the card is full; a disk image is refused there at
 once. On the card with room a disk image of 5.5 MB is stored too, and
 every stored image must be in one piece.
+
+For the settings it starts on a new card image with an `FTPD.CFG` put
+there by `mtools`: nothing is done before the login, a wrong password and
+a wrong name are refused and the third try closes the connection, the
+right ones let the client in, `curl` with and without them, the settings
+fetched and new ones stored, which count after the next start; a client
+from another network is refused, and let in with `REMOTE=YES`. Without
+the file, the server refuses to store one.
 
 After the uploads and again on the full card, three readers look at the
 card image: `tools/fatcheck.py`, which walks the whole file system (the

@@ -85,7 +85,8 @@ fatbuf          = BSS + $1e00   ; a sector of the FAT
 lname           = BSS + $2000   ; a long name, as its entries give it
 wname           = BSS + $2100   ; the name a command is about
 pieces          = BSS + $2200   ; a new file's pieces: first cluster, number of clusters
-near_end        = BSS + $2300
+cvars           = BSS + $2300   ; the variables of the settings (ftpdc.asm)
+near_end        = BSS + $2400
 FBUF            = MEMM_WINDOW + $8000   ; and for a file: where nothing shows, the DMA's to reach
 FBUF_SIZE       = $3e00
 bss_end         = MEMM_WINDOW + $c000   ; (its last six bytes show as $FFFA-$FFFF: the vectors)
@@ -365,6 +366,7 @@ e_run:  sta mode
 -       sta bp,x
         sta vars,x
         sta wvars,x
+        sta cvars,x
         inx
         bne -
         lda #$47                ; the MEGA65's registers
@@ -394,6 +396,21 @@ e_run:  sta mode
         lda #H_GETDRIVE
         jsr hyppo
         sta disk
+        jsr cfg_load            ; FTPD.CFG, if the card has one
+        ldx #<t_nopass
+        ldy #>t_nopass
+        lda cfg_auth
+        beq +
+        ldx #<t_pass
+        ldy #>t_pass
++       jsr print
+        ldx #<t_local
+        ldy #>t_local
+        lda cfg_remote
+        beq +
+        ldx #<t_remote
+        ldy #>t_remote
++       jsr print
         jsr eth_init
         jsr dhcp
         bcc stop
@@ -1231,10 +1248,10 @@ udp_in: lda dhcp_state
         lbne .no
         lda rxb+37
         cmp #68
-        bne .no
+        lbne .no
         lda rxb+42              ; an answer, and to our question
         cmp #2
-        bne .no
+        lbne .no
         ldx #3
 -       lda rxb+46,x
         cmp xid,x
@@ -1277,6 +1294,15 @@ udp_in: lda dhcp_state
         iny
         lda (src),y
         sta dh_type
++       lda t0
+        cmp #1                  ; the network's mask
+        bne +
+        ldy #2
+-       lda (src),y
+        sta mymask-2,y
+        iny
+        cpy #6
+        bne -
 +       lda t0
         cmp #54                 ; the server's address
         bne +
@@ -1383,14 +1409,14 @@ dhcp_send:
         sta txb+284
         ldx #.reqend-.req-1
 -       lda .req,x
-        sta txb+293,x
+        sta txb+297,x
         dex
         bpl -
         ldx #3
 -       lda dh_ip,x
-        sta txb+295,x
+        sta txb+299,x
         lda dh_server,x
-        sta txb+301,x
+        sta txb+305,x
         dex
         bpl -
 +       lda #<328
@@ -1404,17 +1430,24 @@ dhcp_send:
         !byte 53, 1, 1                  ; 282: a discovery
         !byte 12, 6                     ; 285: our name
         !text "MEGA65"
-        !byte 255                       ; 293
+        !byte 55, 2, 1, 3               ; 293: we would like the network's mask and its router
+        !byte 255                       ; 297
 .optend
-.req    !byte 50, 4, 0, 0, 0, 0         ; 293: the address we want
-        !byte 54, 4, 0, 0, 0, 0         ; 299: the server it is from
-        !byte 255                       ; 305
+.req    !byte 50, 4, 0, 0, 0, 0         ; 297: the address we want
+        !byte 54, 4, 0, 0, 0, 0         ; 303: the server it is from
+        !byte 255                       ; 309
 .reqend
 
 ; asks until there is an address. Carry clear: none (or a key was pressed).
 dhcp:   ldx #<t_dhcp
         ldy #>t_dhcp
         jsr print
+        lda #255                ; (the mask, if the server says none)
+        sta mymask
+        sta mymask+1
+        sta mymask+2
+        lda #0
+        sta mymask+3
         ldx #2
 -       lda mymac+3,x
         sta xid,x
@@ -1994,7 +2027,9 @@ tcp_listen:
         and #F_SYN
         bne +
 .no     rts
-+       lda rxb+34
++       jsr cfg_local           ; from another network: not let in
+        lbcc tcp_refuse
+        lda rxb+34
         sta conns+c_rport,x
         lda rxb+35
         sta conns+c_rport+1,x
@@ -2556,6 +2591,8 @@ session_reset:
         sta linelen
         sta xfer
         sta rx_on
+        sta logged
+        sta fails
         jsr store_stop
         lda #0
         sta cwd
@@ -2885,7 +2922,9 @@ fill_list:
         lda dirent+1
         cmp #'.'
         beq .entry
-+       lda xkind
++       jsr cfg_hidden          ; (the settings, when they are nobody's business)
+        lbcs .entry
+        lda xkind
         cmp #2
         beq .name
         lda dirent+D_ATTR
@@ -2997,7 +3036,12 @@ command:
         iny
         lda (src),y
         sta vec+1
+        jsr login_ok
+        bcc .login
         jmp (vec)
+.login  ldx #<r_login
+        ldy #>r_login
+        jmp reply
 +       clc
         lda src
         adc #6
@@ -3080,12 +3124,6 @@ cmdtab: !text "USER"
         !word c_readonly
         !byte 0
 
-c_user: ldx #<r_user
-        ldy #>r_user
-        jmp reply
-c_pass: ldx #<r_pass
-        ldy #>r_pass
-        jmp reply
 c_syst: ldx #<r_syst
         ldy #>r_syst
         jmp reply
@@ -3230,6 +3268,11 @@ c_list: lda #1
 .path   stx argx
         jsr resolve
         bcc .nodir
+        ldx #0
+        lda nplen
+        bne +
+        inx
++       stx listroot
         jsr goto_all
         bcc .nodir
         lda conns+CONN+c_state
@@ -3279,6 +3322,8 @@ xfer_start:
 !zone
 c_retr: jsr resolve
         bcc .nofile
+        jsr cfg_guard
+        bcc .nofile
         jsr find_file
         bcc .nofile
         lda dirent+D_ATTR
@@ -3327,6 +3372,8 @@ c_retr: jsr resolve
         jmp reply
 
 c_size: jsr resolve
+        bcc .nofile
+        jsr cfg_guard
         bcc .nofile
         jsr find_file
         bcc .nofile
@@ -4106,6 +4153,7 @@ find_part:
         rts
 
 !source "modules/ftpdw.asm"
+!source "modules/ftpdc.asm"
 
 ; --- the texts -------------------------------------------------------------------------------------
 ; for the screen (capitals)
@@ -4117,6 +4165,13 @@ t_store:
         !text "  STORE ", 0
 t_delete:
         !text "  DELETE ", 0
+t_nopass:
+        !text "NO PASSWORD: ANYONE WHO CAN REACH IT IS LET IN", 13, 0
+t_pass: !text "A PASSWORD IS SET (FTPD.CFG)", 13, 0
+t_local:
+        !text "ONLY FOR CLIENTS IN THIS NETWORK", 13, 0
+t_remote:
+        !text "FOR CLIENTS IN ANY NETWORK (REMOTE=YES)", 13, 0
 t_dhcp: !text "ASKING FOR AN ADDRESS (DHCP) ", 0
 t_nodhcp:
         !text 13, "NO ANSWER: IS THE CABLE IN, AND A DHCP SERVER ON THE NETWORK?", 13, 0
@@ -4145,6 +4200,14 @@ r_hello:
         !text "220 MEGA65 FTP server (MEMM FTPD 1.1).", 13, 10, 0
 r_user: !text "331 Any password will do.", 13, 10, 0
 r_pass: !text "230 Logged in.", 13, 10, 0
+r_needpass:
+        !text "331 Password, please.", 13, 10, 0
+r_wrong:
+        !text "530 Not the name and password.", 13, 10, 0
+r_toomany:
+        !text "421 Three tries were enough.", 13, 10, 0
+r_login:
+        !text "530 Log in first: USER and PASS.", 13, 10, 0
 r_syst: !text "215 UNIX Type: L8", 13, 10, 0
 r_feat: !text "211-Features:", 13, 10, " EPSV", 13, 10, " PASV", 13, 10, " SIZE", 13, 10, "211 End", 13, 10, 0
 r_ok:   !text "200 OK.", 13, 10, 0
