@@ -162,8 +162,9 @@ def card_check(what):
             wrong.append(f"{path} is not there")
         elif fat.bytes_of(*on_card[path]) != want:
             wrong.append(f"{path} is not what was sent")
-    if "/UPLOADED.D81" in on_card and fc.pieces(fat, on_card["/UPLOADED.D81"][0]) != 1:
-        wrong.append("the disk image is in pieces")
+    for path, v in manifest.items():
+        if v and path[-4:-2] == ".D" and path in on_card and fc.pieces(fat, on_card[path][0]) != 1:
+            wrong.append(f"the disk image {path} is in pieces")
     if wrong:
         print(f"FAIL {what}: the card's file system and the {len(manifest)} files a second reader finds on it:")
         print("\n".join("    " + w for w in wrong[:12]))

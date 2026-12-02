@@ -181,8 +181,8 @@ CLIENT GONE
 other end of the network, and on one MEGA65, an R6 with the 512 KB core
 on a home network (see "Its test" below for both). There it got its
 address from the router and sent 510 to 670 KB a second to a computer on
-Wi-Fi. Writing (`FTPW`) has run there once, on the R6's internal SD card:
-it took 255 to 277 KB a second.
+Wi-Fi. Writing (`FTPW`) has run there on the R6's internal SD card: it
+takes 565 to 595 KB a second.
 
 The server itself is the module `FTPD.MEM` (15 KB of code, and 33 KB of
 buffers after it); `FTP` and `FTPW` are the 400 bytes that find it and
@@ -250,8 +250,20 @@ How it writes (`modules/ftpdw.asm` has more):
   FAT32 partition, and the partition's first one.
 - A new file starts where 256 clusters in a row are free (1 MB with
   clusters of 4 KB), looked for from where the card suggests, and goes on
-  in the next free clusters. On a card with room, a file is in one piece,
-  which a disk image must be to be mounted.
+  in the next free clusters. On a card with room, a file is in one piece.
+- **A disk image is in one piece, or it is not stored.** Hyppo mounts
+  only an image whose clusters follow one another. For a name that ends
+  in `.D` and two digits (`.D81`, `.D64`, `.D65`, ...) the server looks
+  for room for the whole image in a row (800 KB, or 5.5 MB for a `.D65`)
+  and answers 552 at once if the card has none; and if the image turns
+  out longer than that room, it ends with 552 where another file would
+  go on elsewhere.
+- What has come in whole sectors goes to the card in one run, up to 31
+  sectors: the card is told the first, the next ones and the last, which
+  it writes more than twice as fast as sector by sector. If the upload
+  ends in the middle of a run, the card still gets that run's last
+  sector, in one of the file's own clusters, so that it is left at
+  nothing.
 - A name that is not a short one (more than 8 + 3 characters, small
   letters, spaces) gets long name entries and a short name like
   `LONGNA~1.TXT` beside them, as other systems make them.
@@ -294,7 +306,7 @@ What to know about it:
 ### Its test
 
 `python3 -I src/memm/ftptest.py` runs the server in Xemu against a real
-TCP and real clients: 151 checks, all passing on 2026-12-02.
+TCP and real clients: 154 checks, all passing on 2026-12-02.
 
 - The other end of the cable is a Linux in a Docker container
   (`tools/ftpnet`): its kernel's TCP, `dnsmasq` as the DHCP server, and
@@ -330,7 +342,9 @@ image, mounts it, lists it and starts the server from it, which then
 refuses to delete or replace it. Then it takes every free cluster of the
 card image away but 41 single ones far apart, and stores files in three
 and in thirty pieces, one that would need 33 (refused, nothing kept), and
-single clusters until the card is full.
+single clusters until the card is full; a disk image is refused there at
+once. On the card with room a disk image of 5.5 MB is stored too, and
+every stored image must be in one piece.
 
 After the uploads and again on the full card, three readers look at the
 card image: `tools/fatcheck.py`, which walks the whole file system (the
@@ -365,8 +379,8 @@ image on that card. 29 checks passed: files of 0 to 3,000,000 bytes and
 a disk image stored and fetched again, long names, small letters, a file
 into a directory, files stored again larger and smaller, deleted files,
 an upload broken off, and the refusals (a directory, the mounted disk
-image). Uploads ran at 255 to 277 KB a second, a sector at a time, and
-downloads of the same files at 576 to 672. Then a second reader, MEGA65
+image). Uploads ran at 565 to 595 KB a second (255 to 277 when it still
+wrote sector by sector), and downloads of the same files at 575 to 682. Then a second reader, MEGA65
 Studio's `m65rs sd`, which has its own FAT code, fetched every stored
 file from the card: all as sent, the deleted ones gone, the disk image
 in one run of 200 clusters. The card's count of free clusters was what a

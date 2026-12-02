@@ -14,12 +14,15 @@
 ; The pieces: the card's sectors (two buffers here, secbuf for a directory
 ; sector and fatbuf for a sector of the FAT), the FAT (fat_get, fat_set),
 ; free clusters for a file (alloc_start, alloc_next: a run of them, kept as
-; up to 32 pieces until the FAT is written), a directory entry by entry
+; up to 32 pieces until the FAT is written; a disk image must be one piece), a directory entry by entry
 ; (dir_open, dir_next), a name looked up in one (dir_find), a new entry
 ; (dir_add, with long name entries where the name needs them), and on top
 ; of them the upload (store_step, store_finish) and the two commands.
 
 MINRUN          = 256           ; a new file starts where so many clusters are free in a row
+D81_SECTORS     = 1600          ; a disk image: where it fits whole (a D65: 10,880 sectors)
+D65_SECTORS     = 10880
+RUN_MAX         = 31            ; sectors written in one go, at most (the file buffer has no more)
 PIECES          = 32
 EOC             = $0f           ; the top byte of the FAT's word for "no cluster follows"
 STAMP_DATE      = ((2026 - 1980) << 9) | (12 << 5) | 2  ; (the clock is not read yet)
@@ -97,7 +100,14 @@ q3              = $4f
         +v ~w_since, 1
         +v ~w_last, 2           ; when the client's last data came
         +v ~w_sec, 4            ; the next sector to write
-        +v ~w_insec, 1          ; sectors left in the cluster
+        +v ~w_left, 2           ; sectors from there on that are the file's already, in a row
+        +v ~w_pend, 1           ; the file's next cluster is elsewhere: it starts at w_pendlba
+        +v ~w_pendlba, 4
+        +v ~w_run, 1            ; sectors still to go of the run being written in one go
+        +v ~w_first, 1          ; its first one is still to come
+        +v ~w_need, 1
+        +v ~a_whole, 1          ; the file is a disk image: in one piece, or not at all
+        +v ~a_need, 2           ; so many free clusters in a row are looked for
         +v ~w_n, 2
         +v ~wbuf, 2
         +v ~i0, 1
@@ -576,8 +586,10 @@ alloc_start:
 +       inc a_run
         bne +
         inc a_run+1
-+       lda a_run+1
-        cmp #>MINRUN
++       lda a_run
+        cmp a_need
+        lda a_run+1
+        sbc a_need+1
         bcc .on
         +mov32 a_first, a_start
         sec
@@ -613,7 +625,9 @@ alloc_start:
         ora a_left+2
         ora a_left+3
         lbne .look
-.end    lda a_anyfree
+.end    lda a_whole             ; no such run: a disk image is not started in pieces
+        bne .no
+        lda a_anyfree
         beq .no
         +mov32 a_first, a_free
         sec
@@ -647,7 +661,7 @@ alloc_next:
         +mov32 q0, a_cur        ; right after the last one? then the piece grows
         +inc32 q0
         +cmp32 q0, cl
-        bne .new
+        bne .apart
         lda ext_n
         asl
         asl
@@ -661,6 +675,8 @@ alloc_next:
         bne +
         inc pieces-1,x
 +       bra .ok
+.apart  lda a_whole             ; elsewhere: not for a disk image
+        bne .whole
 .new    lda ext_n
         cmp #PIECES
         bcs .many
@@ -686,6 +702,8 @@ alloc_next:
 .full   lda #5
         !byte $2c
 .many   lda #6
+        !byte $2c
+.whole  lda #7
         !byte $2c
 .err    lda #4
         sta xerr
@@ -1940,10 +1958,13 @@ store_window:
         rts
 
 !zone
-; an upload, a step: a sector of what has come written to the card, the
-; next one when the card is done with it. When the client has closed the
-; data connection and all is written, the file is made (store_finish) and
-; xdone set. xerr: why it cannot go on.
+; an upload, a step: sectors of what has come written to the card. What is
+; there in whole sectors, and has its clusters in a row, goes in one run
+; (the card is told the first, the next ones and the last: it writes a run
+; much faster than sector by sector); the step asks for one sector of it
+; and comes back when the card is done with that. When the client has
+; closed the data connection and all is written, the file is made
+; (store_finish) and xdone set. xerr: why it cannot go on.
 store_step:
         lda w_busy
         beq .idle
@@ -1961,7 +1982,9 @@ store_step:
         lbne .werr
         lda #0
         sta w_busy
-.idle   sec                     ; a sector's worth there?
+.idle   lda w_run               ; in a run: its next sector
+        lbne .runsec
+        sec                     ; a sector's worth there?
         lda rlen
         sbc rpos
         sta w_n
@@ -1969,7 +1992,7 @@ store_step:
         sbc rpos+1
         sta w_n+1
         cmp #2
-        bcs .full
+        bcs .whole
         lda conns+CONN+c_flags  ; less: the last of the file, if the client has closed
         and #CF_FINGOT
         bne +
@@ -1989,24 +2012,147 @@ store_step:
 .rts    rts
 +       lda w_n
         ora w_n+1
-        bne .sector
+        bne +
         jsr store_finish        ; nothing left: the file is all on the card
         lda #1
         sta xdone
         rts
-.full   lda #0
++       lda #1                  ; a last part of a sector
+        sta w_need
+        bra .ahead
+.whole  lsr                     ; so many whole sectors
+        cmp #RUN_MAX+1
+        bcc +
+        lda #RUN_MAX
++       sta w_need
+        lda #0
         sta w_n
         lda #2
         sta w_n+1
-.sector lda w_insec             ; where it goes: the cluster's next sector, or a new cluster
-        bne +
-        jsr alloc_next
+.ahead  lda w_left+1            ; are so many sectors the file's already, in a row?
+        lbne .enough
+        lda w_left
+        cmp w_need
+        lbcs .enough
+        lda w_pend              ; no. Its next cluster is known and elsewhere:
+        beq +
+        lda w_left              ; that ends the row, or starts the next one
+        lbne .enough
+        +mov32 w_sec, w_pendlba
+        lda fs_spc
+        sta w_left
+        lda #0
+        sta w_pend
+        bra .ahead
++       jsr alloc_next          ; another cluster
         bcc .rts
         jsr cl2lba
-        +mov32 w_sec, lba
+        lda w_left
+        bne +
+        +mov32 w_sec, lba       ; the first of a row
         lda fs_spc
-        sta w_insec
-+       lda w_n+1
+        sta w_left
+        bra .ahead
++       clc                     ; right after the row?
+        lda w_sec
+        adc w_left
+        sta q0
+        lda w_sec+1
+        adc w_left+1
+        sta q1
+        lda w_sec+2
+        adc #0
+        sta q2
+        lda w_sec+3
+        adc #0
+        sta q3
+        +cmp32 q0, lba
+        bne +
+        clc
+        lda w_left
+        adc fs_spc
+        sta w_left
+        lbcc .ahead
+        inc w_left+1
+        lbra .ahead
++       +mov32 w_pendlba, lba   ; no: for later
+        lda #1
+        sta w_pend
+.enough lda w_left+1            ; the run: what there is, as far as the row goes
+        bne +
+        lda w_left
+        cmp w_need
+        bcs +
+        sta w_need
++       lda w_need
+        cmp #2
+        bcs +
+        jmp .single
++       sta w_run
+        lda #1
+        sta w_first
+        clc                     ; (its last sector, for the guard)
+        lda w_sec
+        adc w_run
+        sta lba
+        lda w_sec+1
+        adc #0
+        sta lba+1
+        lda w_sec+2
+        adc #0
+        sta lba+2
+        lda w_sec+3
+        adc #0
+        sta lba+3
+        lda lba
+        bne +
+        lda lba+1
+        bne ++
+        lda lba+2
+        bne +++
+        dec lba+3
++++     dec lba+2
+++      dec lba+1
++       dec lba
+        jsr sd_guard
+        lbcc .werr
+        +mov32 lba, w_sec
+        jsr sd_guard
+        lbcc .werr
+.runsec jsr sd_idle             ; a sector of the run: into the card's buffer, and the card told
+        lda rpos
+        ldy rpos+1
+        jsr dsrc_far
+        jsr ddst_sd
+        lda #0
+        sta cnt
+        sta w_n
+        lda #2
+        sta cnt+1
+        sta w_n+1
+        jsr dma_go
+        lda w_first
+        beq +
+        ldx #3                  ; the first: where the run starts
+-       lda w_sec,x
+        sta $d681,x
+        dex
+        bpl -
+        lda #0
+        sta w_first
+        lda #$04
+        bra ++
++       lda #$05                ; a next one, or the last
+        ldx w_run
+        cpx #1
+        bne ++
+        lda #$06
+++      ldx #$57
+        stx $d680
+        sta $d680
+        dec w_run
+        bra .wrote
+.single lda w_n+1
         cmp #2
         bcs +
         lda #$03                ; a part of a sector: the rest of it 0
@@ -2032,12 +2178,15 @@ store_step:
         +mov32 lba, w_sec
         jsr sd_write_ask
         lbcc .werr
-        lda #1
+.wrote  lda #1
         sta w_busy
         lda ticks
         sta w_since
         +inc32 w_sec
-        dec w_insec
+        lda w_left
+        bne +
+        dec w_left+1
++       dec w_left
         clc
         lda rpos
         adc w_n
@@ -2098,6 +2247,25 @@ store_step:
         sta xerr
         rts
 
+; the upload ends here, whatever it was at: a run the card was told the
+; start of gets its last sector, so that the card is at nothing. That
+; sector is one of the file's own clusters, which no FAT names yet.
+store_stop:
+        lda w_run
+        beq +
+        lda w_first
+        bne +
+        jsr sd_idle
+        lda #$57
+        sta $d680
+        lda #$06
+        sta $d680
++       jsr sd_idle
+        lda #0
+        sta w_run
+        sta w_busy
+        rts
+
 ; the upload is all on the card: its clusters into the FAT, then its entry
 ; into the directory (or the old entry changed, and the old file's clusters
 ; given back). xerr: why it did not work.
@@ -2147,6 +2315,63 @@ store_finish:
         sta xerr
         rts
 
+; is wname a disk image's name (.D81, .D64, .D65, ...: a D and two digits)?
+; a_whole says so, and a_need how many free clusters in a row to look for:
+; what the image is long, or MINRUN for another file.
+!zone
+image_name:
+        lda #0
+        sta a_whole
+        lda #<MINRUN
+        sta a_need
+        lda #>MINRUN
+        sta a_need+1
+        ldx wlen
+        cpx #5
+        bcc .no
+        lda wname-4,x
+        cmp #'.'
+        bne .no
+        lda wname-3,x
+        jsr upper
+        cmp #'D'
+        bne .no
+        lda wname-2,x
+        cmp #'0'
+        bcc .no
+        cmp #'9'+1
+        bcs .no
+        lda wname-1,x
+        cmp #'0'
+        bcc .no
+        cmp #'9'+1
+        bcs .no
+        inc a_whole
+        ldy #<D81_SECTORS       ; its length in sectors,
+        ldx #>D81_SECTORS
+        cmp #'5'
+        bne +
+        ldy #<D65_SECTORS
+        ldx #>D65_SECTORS
++       clc                     ; in clusters, a started one counted
+        tya
+        adc fs_spc
+        sta a_need
+        txa
+        adc #0
+        sta a_need+1
+        lda a_need
+        bne +
+        dec a_need+1
++       dec a_need
+        ldx fs_shift
+        beq .no
+-       lsr a_need+1
+        ror a_need
+        dex
+        bne -
+.no     rts
+
 ; --- the commands -------------------------------------------------------------------------------
 !zone
 c_stor: lda mode
@@ -2171,18 +2396,28 @@ c_stor: lda mode
         lbeq .nodata
         lda #0
         sta a_nofree
+        jsr image_name
         jsr alloc_start
         bcs +
         lda dc_err
         lbne .card
-        inc a_nofree            ; (full: that is said when the first byte comes)
+        lda a_whole             ; a disk image and no room for it in one piece: said now
+        beq ++
+        ldx #<r_onepiece
+        ldy #>r_onepiece
+        jmp reply
+++      inc a_nofree            ; (full: that is said when the first byte comes)
 +       lda #0
         sta rlen
         sta rlen+1
         sta rpos
         sta rpos+1
         sta w_busy
-        sta w_insec
+        sta w_left
+        sta w_left+1
+        sta w_pend
+        sta w_run
+        sta w_first
         ldx #3
 -       sta e_size,x
         dex

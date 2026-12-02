@@ -355,7 +355,9 @@ def write():
     got = ftp.storbinary("STOR /UPLOADED.D81", io.BytesIO(image))
     seconds = time.time() - t0
     check("a disk image stored", got.startswith("226") and fetch(ftp, "/UPLOADED.D81") == image, got)
+    note("/UPLOADED.D81", "ref:MEMM.D81", len(image))
     print(f"     ({len(image) / seconds / 1000:.0f} KB/s up)", flush=True)
+    put(ftp, "/BIGIMG.D65", 5570560, what="a disk image of 5.5 MB")
     ftp.quit()
     r = sh(f"curl -sS --max-time 60 -T /ref/BIG.BIN ftp://{HOST}/CURLUP.BIN")
     note("/CURLUP.BIN", "ref:BIG.BIN", 300000)
@@ -402,6 +404,8 @@ def mounted():
 def tight():
     """ftptest.py has taken all free clusters away but 40 single ones, far apart"""
     ftp = connect()
+    check("a disk image, and no room for it in one piece: 552", *refused_put(ftp, "/NOROOM.D81", 819200, "552"))
+    check("and nothing of it is there", "NOROOM.D81" not in ftp.nlst())
     put(ftp, "/PIECES3.BIN", 10000, what="a file in three pieces")
     check("a file that would be in 33 pieces: 552", *refused_put(ftp, "/PIECES33.BIN", 33 * 4096, "552"))
     check("and nothing of it is there", "PIECES33.BIN" not in ftp.nlst())

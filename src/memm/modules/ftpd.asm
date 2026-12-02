@@ -364,6 +364,7 @@ e_run:  sta mode
         txa
 -       sta bp,x
         sta vars,x
+        sta wvars,x
         inx
         bne -
         lda #$47                ; the MEGA65's registers
@@ -421,7 +422,8 @@ main:   jsr tick
         lda #0
         sta cx
         jsr tcp_abort
-stop:   jsr source_close
+stop:   jsr store_stop
+        jsr source_close
         ldx disk
         lda #H_CDROOT
         jsr hyppo
@@ -2554,6 +2556,8 @@ session_reset:
         sta linelen
         sta xfer
         sta rx_on
+        jsr store_stop
+        lda #0
         sta cwd
         sta idle
         sta idle+1
@@ -2798,6 +2802,7 @@ xfer_poll:
         jsr tcp_abort
 .broken lda #1
 .last   sta xfinal
+        jsr store_stop          ; (an upload that ends here: the card is not left in the middle of a run)
         lda #0
         sta rx_on
         lda #4
@@ -2826,7 +2831,7 @@ xfer_poll:
         lda .final,x
         tax
         jmp reply
-.final  !word r_done, r_cut, r_nodata, r_readerr, r_writeerr, r_full, r_pieces
+.final  !word r_done, r_cut, r_nodata, r_readerr, r_writeerr, r_full, r_pieces, r_onepiece
 
 ; the data connection's buffer filled with the next lines of a listing
 !zone
@@ -4181,6 +4186,8 @@ r_writeerr:
 r_full: !text "552 The SD card is full.", 13, 10, 0
 r_pieces:
         !text "552 The card's free space is in too many pieces for this file.", 13, 10, 0
+r_onepiece:
+        !text "552 No room on the card for a disk image in one piece.", 13, 10, 0
 r_stor: !text "150 Ok to send data.", 13, 10, 0
 r_badname:
         !text "553 Not a name a file can have here.", 13, 10, 0
