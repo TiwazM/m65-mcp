@@ -1993,9 +1993,8 @@ store_step:
         sta w_n+1
         cmp #2
         bcs .whole
-        lda conns+CONN+c_flags  ; less: the last of the file, if the client has closed
-        and #CF_FINGOT
-        bne +
+        jsr rx_ended            ; less: the last of the file, if the client has sent all
+        bcs +
         sec                     ; or we wait for more, but not for ever
         lda ticks
         sbc w_last
@@ -2372,48 +2371,53 @@ image_name:
         bne -
 .no     rts
 
-; --- the commands -------------------------------------------------------------------------------
+; --- storing and deleting: FTP's commands and the web side's requests use these ----------
 !zone
-c_stor: lda mode
-        lbeq c_readonly
-        jsr resolve
-        lbcc .name
+; npath names a file to store: may it be, and is it there already? A = 0: yes
+; (o_exists, and its place). 1: no name for a file, 2: no such directory,
+; 3: the card cannot be read, 4: not this one.
+stor_check:
         jsr cfg_guard
-        lbcc .may
+        bcc .may
         jsr w_lookup
         cmp #2
-        lbeq .nodir
+        beq .nodir
         cmp #3
-        lbeq .name
+        beq .name
         cmp #4
-        lbeq .card
+        beq .card
         cmp #1
         beq +
         jsr w_mayreplace        ; there is such a file
-        lbcc .may
+        bcc .may
         lda #0
 +       eor #1
         sta o_exists
-        lda conns+CONN+c_state
-        lbeq .nodata
+        lda #0
+        rts
+.name   lda #1
+        rts
+.nodir  lda #2
+        rts
+.card   lda #3
+        rts
+.may    lda #4
+        rts
+
+; room for it looked for. A = 0: go on. 3: the card cannot be read, 5: a disk
+; image, and no room for it in one piece.
+stor_alloc:
         lda #0
         sta a_nofree
         jsr image_name
         jsr alloc_start
         bcs +
         lda dc_err
-        lbne .card
-        lda a_whole             ; a disk image and no room for it in one piece: said now
-        beq ++
-        ldx #<r_onepiece
-        ldy #>r_onepiece
-        jmp reply
-++      inc a_nofree            ; (full: that is said when the first byte comes)
+        bne .card
+        lda a_whole
+        bne .whole
+        inc a_nofree            ; (full: that is said when the first byte comes)
 +       lda #0
-        sta rlen
-        sta rlen+1
-        sta rpos
-        sta rpos+1
         sta w_busy
         sta w_left
         sta w_left+1
@@ -2424,11 +2428,28 @@ c_stor: lda mode
 -       sta e_size,x
         dex
         bpl -
+        lda #0
+        rts
+.whole  lda #5
+        rts
+
+; the file buffer empty, to take what the client sends
+stor_buffer:
+        lda #0
+        sta rlen
+        sta rlen+1
+        sta rpos
+        sta rpos+1
+        sta rx_done
+        lda #1
+        sta rx_on
+        rts
+
+; the upload is under way: said on the screen
+stor_go:
         lda #4
         sta xkind
         jsr xfer_start
-        lda #1
-        sta rx_on
         lda ticks
         sta w_last
         lda ticks+1
@@ -2440,31 +2461,12 @@ c_stor: lda mode
         ldy #>npath
         jsr print
         lda #13
-        jsr chrout
-        ldx #<r_stor
-        ldy #>r_stor
-        jmp reply
-.name   ldx #<r_badname
-        ldy #>r_badname
-        jmp reply
-.nodata ldx #<r_usepasv
-        ldy #>r_usepasv
-        jmp reply
-.nodir  ldx #<r_nodir
-        ldy #>r_nodir
-        jmp reply
-.card   ldx #<r_writeerr
-        ldy #>r_writeerr
-        jmp reply
-.may    ldx #<r_maynot
-        ldy #>r_maynot
-        jmp reply
+        jmp chrout
 
+; the file npath names deleted. A = 0: done. 2: no such file, 3: the card
+; cannot be read or written, 4: not this one.
 !zone
-c_dele: lda mode
-        lbeq c_readonly
-        jsr resolve
-        lbcc .nofile
+dele_do:
         jsr cfg_guard
         lbcc .nofile
         jsr w_lookup
@@ -2509,15 +2511,53 @@ c_dele: lda mode
         jsr print
         lda #13
         jsr chrout
+        lda #0
+        rts
+.nofile lda #2
+        rts
+.card   lda #3
+        rts
+.may    lda #4
+        rts
+
+; --- FTP's commands -------------------------------------------------------------------------------
+!zone
+c_stor: lda mode
+        lbeq c_readonly
+        jsr resolve
+        bcc .name
+        jsr stor_check
+        bne .not
+        lda pasv
+        beq .nodata
+        jsr stor_alloc
+        bne .not
+        jsr stor_buffer
+        jsr stor_go
+        ldx #<r_stor
+        ldy #>r_stor
+        jmp reply
+.name   lda #1
+.not    asl
+        tay
+        ldx why-2,y
+        lda why-1,y
+        tay
+        jmp reply
+.nodata ldx #<r_usepasv
+        ldy #>r_usepasv
+        jmp reply
+
+c_dele: lda mode
+        lbeq c_readonly
+        jsr resolve
+        bcc +
+        jsr dele_do
+        bne .not
         ldx #<r_deleted
         ldy #>r_deleted
         jmp reply
-.nofile ldx #<r_nofile
-        ldy #>r_nofile
-        jmp reply
-.card   ldx #<r_writeerr
-        ldy #>r_writeerr
-        jmp reply
-.may    ldx #<r_maynot
-        ldy #>r_maynot
-        jmp reply
++       lda #2
+        bra .not
+
+why:    !word r_badname, r_nofile, r_writeerr, r_maynot, r_onepiece

@@ -1,12 +1,14 @@
 """client: in the container, what FTP clients see of the MEGA65's server.
 
-    python3 client.py basic | loss | again | held | idle | write | wloss | wheld | mounted | tight | auth | auth2
+    python3 client.py basic | loss | again | held | idle | write | web | wloss | wheld | mounted | tight | auth | auth2 | webro
 
 ftptest.py runs it (docker exec). /ref has the files that were put on the SD
 card's image, so what the server sends can be compared byte for byte. Prints
 a line PASS or FAIL for every check and ends with 1 if one failed.
 """
+import base64
 import ftplib
+import http.client
 import io
 import json
 import os
@@ -430,6 +432,125 @@ def tight():
     ftp.quit()
 
 
+def web_do(method, path, body=None, login=None):
+    """a request to the web side: (status, the answer's body, its headers)"""
+    headers = {}
+    if login:
+        headers["Authorization"] = "Basic " + base64.b64encode(login.encode()).decode()
+    for attempt in range(3):
+        try:
+            c = http.client.HTTPConnection(HOST, 80, timeout=60)
+            c.request(method, path, body=body, headers=headers)
+            r = c.getresponse()
+            out = (r.status, r.read(), dict(r.getheaders()))
+            c.close()
+            return out
+        except ConnectionRefusedError:
+            time.sleep(0.3)
+    return (0, b"refused", {})
+
+
+def web_put(path, size, seed=None, what=None, data=None):
+    seed = seed or path + str(size)
+    data = data if data is not None else content(seed, size)
+    quoted = path.replace(" ", "%20")
+    status = web_do("PUT", quoted, data)[0]
+    ok = status == 201
+    if ok:
+        note(path, seed, len(data))
+        ok = web_do("GET", quoted)[1] == data
+    check(what or f"PUT {path}: {len(data)} bytes, and the same back", ok, status)
+
+
+def web():
+    """the web side of a server that writes, no password"""
+    status, page, headers = web_do("GET", "/")
+    check("GET /: a page", status == 200 and headers.get("Content-Type") == "text/html" and page.startswith(b"<!doctype html>"), (status, page[:80]))
+    check("with the files and directories as links", b"<a href='BIG.BIN'>BIG.BIN</a><td>300000" in page and b"<a href='FTPTEST/'>FTPTEST/</a>" in page)
+    check("and what a browser needs to store and delete", b"<input type=file" in page and b"onclick=d(this)" in page and page.rstrip().endswith(b"</script>"))
+    status, got, headers = web_do("GET", "/BIG.BIN")
+    check("GET of a file: its bytes, and their number said first", status == 200 and got == ref("BIG.BIN") and headers.get("Content-Length") == "300000", status)
+    status, page, _ = web_do("GET", "/FTPTEST/")
+    check("a directory's page", status == 200 and page.count(b"<tr>") == len(ftplib_names("/FTPTEST")) and b"<base href='/FTPTEST/'>" in page, page[:300])
+    check("the same without the slash", web_do("GET", "/FTPTEST")[1] == page)
+    check("a name with spaces, as a browser writes it", web_do("GET", "/FTPTEST/A%20long%20name%20with%20spaces.bin")[1] == ref("FTPTEST/" + LONG))
+    check("and as the page has it", b"<a href='A%20LONG%20NAME%20WITH%20SPACES.BIN'>A LONG NAME WITH SPACES.BIN</a>" in page, page[:400])
+    check("a directory in a directory", web_do("GET", "/FTPTEST/Sub%20Dir/deep.txt")[1] == ref("FTPTEST/Sub Dir/deep.txt"))
+    check("an empty file", web_do("GET", "/FTPTEST/EMPTY.DAT")[::2] == (200, {"Content-Type": "application/octet-stream", "Content-Length": "0", "Connection": "close"}))
+    check("no such file: 404", web_do("GET", "/NOPE.BIN")[0] == 404)
+    check("no such directory: 404", web_do("GET", "/NOPE/")[0] == 404)
+    check("twenty pages one after the other", all(web_do("GET", "/")[0] == 200 for _ in range(20)))
+    for size in (0, 1, 512, 5000, 70001):
+        web_put(f"/WEB{size}.BIN", size)
+    t0 = time.time()
+    web_put("/WEBBIG.BIN", 3000000)
+    print(f"     ({3000000 / (time.time() - t0) / 1000 / 2:.0f} KB/s there and back)", flush=True)
+    web_put("/Web file with a long name.txt", 4000, what="PUT of a long name")
+    web_put("/FTPTEST/Sub Dir/web.bin", 9000, what="PUT into a directory")
+    web_put("/WEB512.BIN", 7000, seed="webagain", what="PUT of a file that is there: replaced")
+    web_put("/WEB.D81", 0, seed="ref:MEMM.D81", data=ref("MEMM.D81"), what="PUT of a disk image")
+    check("PUT of a name that cannot be: 400", web_do("PUT", "/a*b.bin", b"x")[0] == 400)
+    check("PUT into no directory: 404", web_do("PUT", "/NOPE/X.BIN", b"x")[0] == 404)
+    check("PUT onto a directory: 409", web_do("PUT", "/FTPTEST", b"x")[0] == 409)
+    check("PUT of settings, with no password set: 409", web_do("PUT", "/FTPD.CFG", b"PASS=x")[0] == 409)
+    check("DELETE", web_do("DELETE", "/WEB1.BIN")[0] == 200)
+    note("/WEB1.BIN", None, 0)
+    check("it is gone: 404", web_do("GET", "/WEB1.BIN")[0] == 404)
+    check("DELETE again: 404", web_do("DELETE", "/WEB1.BIN")[0] == 404)
+    check("DELETE of a directory: 409", web_do("DELETE", "/FTPTEST")[0] == 409)
+    check("another method: 405", web_do("POST", "/X", b"x")[0] == 405)
+    # a connection that says nothing does not hold the place
+    quiet = socket.create_connection((HOST, 80), timeout=20)
+    time.sleep(7)
+    quiet.settimeout(3)
+    try:
+        gone = quiet.recv(10) == b""
+    except ConnectionResetError:
+        gone = True
+    except OSError:
+        gone = False
+    check("a connection without a request is closed after five seconds", gone)
+    check("and the next request is answered", web_do("GET", "/")[0] == 200)
+    # an upload that stops before all of it has come
+    half = socket.create_connection((HOST, 80), timeout=20)
+    half.sendall(b"PUT /WEBHALF.BIN HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n" + content("half", 30000))
+    time.sleep(1)
+    half.close()
+    time.sleep(1)
+    note("/WEBHALF.BIN", None, 0)
+    check("an upload that ends too early: no file of it", web_do("GET", "/WEBHALF.BIN")[0] == 404)
+    # FTP and a browser at the same server
+    ftp = connect()
+    check("while an FTP client is connected: a page", web_do("GET", "/")[0] == 200)
+    check("and the FTP client fetches a file after it", fetch(ftp, "/BIG.BIN") == ref("BIG.BIN"))
+    check("a page again", web_do("GET", "/FTPTEST/")[0] == 200)
+    put(ftp, "/FTPAFTERWEB.BIN", 6000, what="the FTP client stores a file")
+    ftp.sendcmd("PASV")
+    check("while the FTP client is about to transfer: the browser is not answered", web_do("GET", "/")[0] == 0)
+    ftp.quit()
+    time.sleep(0.5)
+    check("and when it has gone, it is", web_do("GET", "/")[0] == 200)
+    check("the web side's files, by FTP", fetch(connect(), "/WEB5000.BIN") == content("/WEB5000.BIN5000", 5000))
+
+
+def ftplib_names(path):
+    ftp = connect()
+    names = ftp.nlst(path)
+    ftp.quit()
+    return names
+
+
+def webro():
+    """the web side of a server that only reads"""
+    status, page, _ = web_do("GET", "/")
+    check("the web side of a read-only server: a page without the means to change anything",
+          status == 200 and b"BIG.BIN" in page and b"<script>" not in page and b"<input" not in page and b"<button" not in page, page[-200:])
+    check("a file from it", web_do("GET", "/BIG.BIN")[1] == ref("BIG.BIN"))
+    check("PUT: 403", web_do("PUT", "/NO.BIN", b"x")[0] == 403)
+    check("DELETE: 403", web_do("DELETE", "/BIG.BIN")[0] == 403)
+    check("and the file is still there", web_do("GET", "/BIG.BIN")[1] == ref("BIG.BIN"))
+
+
 def open_only():
     """connected, not logged in"""
     ftp = ftplib.FTP()
@@ -492,6 +613,15 @@ def auth():
     check("curl without a name: not let in", r.returncode != 0, r.returncode)
     r = sh(f"curl -sS --max-time 30 -u 'tiwaz:Fir tree 24' ftp://{HOST}/FTPTEST/ONE.BIN -o /tmp/authed.bin")
     check("curl with name and password", r.returncode == 0 and open("/tmp/authed.bin", "rb").read() == ref("FTPTEST/ONE.BIN"), r.stderr)
+    status, body, headers = web_do("GET", "/")
+    check("the web side without a name: 401, and the browser is told to ask", status == 401 and "Basic" in headers.get("WWW-Authenticate", ""), (status, headers))
+    check("with a wrong password: 401", web_do("GET", "/", login="tiwaz:fir tree 24")[0] == 401)
+    check("with the right one: the page", web_do("GET", "/", login="Tiwaz:Fir tree 24")[0] == 200)
+    check("and a file", web_do("GET", "/FTPTEST/ONE.BIN", login="tiwaz:Fir tree 24")[1] == ref("FTPTEST/ONE.BIN"))
+    check("PUT without a name: 401, nothing stored", web_do("PUT", "/NOAUTH.BIN", content("x", 3000))[0] == 401 and
+          web_do("GET", "/NOAUTH.BIN", login="tiwaz:Fir tree 24")[0] == 404)
+    check("PUT with it: 201", web_do("PUT", "/WEBAUTH.BIN", content("wa", 3000), login="tiwaz:Fir tree 24")[0] == 201 and
+          web_do("GET", "/WEBAUTH.BIN", login="tiwaz:Fir tree 24")[1] == content("wa", 3000))
     check("a client from another network is not let in", not from_elsewhere())
 
 
@@ -517,7 +647,7 @@ def refused_put(ftp, path, size, code):
 
 try:
     {"basic": basic, "loss": loss, "again": again, "held": held, "idle": idle, "write": write, "wloss": wloss, "wheld": wheld, "mounted": mounted,
-     "tight": tight, "auth": auth, "auth2": auth2}[sys.argv[1]]()
+     "tight": tight, "auth": auth, "auth2": auth2, "web": web, "webro": webro}[sys.argv[1]]()
 except Exception as e:  # whatever a check did not expect: the part did not run through
     check(f"the part '{sys.argv[1]}' ran through", False, repr(e))
 print("DONE", flush=True)

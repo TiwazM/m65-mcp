@@ -68,7 +68,7 @@ A_VOLUME        = $08
 A_DIR           = $10
 
 ; --- the memory after the code: BSS on -----------------------------------------
-BSS             = $9000
+BSS             = $9800
 bp              = BSS           ; our base page
 wvars           = BSS + $100    ; the variables of the writing side (ftpdw.asm)
 line            = BSS + $200    ; the command line being received
@@ -86,7 +86,10 @@ lname           = BSS + $2000   ; a long name, as its entries give it
 wname           = BSS + $2100   ; the name a command is about
 pieces          = BSS + $2200   ; a new file's pieces: first cluster, number of clusters
 cvars           = BSS + $2300   ; the variables of the settings (ftpdc.asm)
-near_end        = BSS + $2400
+hvars           = BSS + $2400   ; the variables of the web side (ftpdh.asm)
+hline           = BSS + $2500   ; a line of a browser's request
+hpath           = BSS + $2600   ; the path it asks for
+near_end        = BSS + $2700
 FBUF            = MEMM_WINDOW + $8000   ; and for a file: where nothing shows, the DMA's to reach
 FBUF_SIZE       = $3e00
 bss_end         = MEMM_WINDOW + $c000   ; (its last six bytes show as $FFFA-$FFFF: the vectors)
@@ -367,6 +370,7 @@ e_run:  sta mode
         sta vars,x
         sta wvars,x
         sta cvars,x
+        sta hvars,x
         inx
         bne -
         lda #$47                ; the MEGA65's registers
@@ -414,6 +418,14 @@ e_run:  sta mode
         jsr eth_init
         jsr dhcp
         bcc stop
+        ldx #<t_webat
+        ldy #>t_webat
+        jsr print
+        ldx #<myip
+        ldy #>myip
+        jsr print_ip
+        lda #13
+        jsr chrout
         ldx #<t_at
         ldy #>t_at
         jsr print
@@ -690,6 +702,8 @@ put_str:
         jsr put_chr
         iny
         bne -
+        inc src+1               ; (a text of more than 256 characters)
+        bra -
 +       rts
 
 ; the same to the screen
@@ -1882,6 +1896,8 @@ tcp_nobody:
         lda rxb+36
         bne tcp_refuse
         lda rxb+37
+        cmp #80
+        lbeq http_next
         cmp #21
         bne tcp_refuse
         lda conns+c_state
@@ -2146,6 +2162,15 @@ tcp_listen:
         sta conns+c_rto,x
         lda #2
         sta conns+c_state,x
+        cpx #CONN               ; the data connection's place, on port 80: a browser
+        bne .nothttp
+        lda conns+CONN+c_lport
+        bne .nothttp
+        lda conns+CONN+c_lport+1
+        cmp #80
+        bne .nothttp
+        jsr http_new
+.nothttp
         ; (into tcp_synack)
 
 ; our SYN, with its acknowledgement of theirs
@@ -2581,20 +2606,23 @@ tcp_listen_on:
 !zone
 ; from the start: no client, the control connection listening
 session_reset:
+        lda h_on                ; (the data connection's place is a browser's just now: left alone)
+        bne +
         lda #CONN
         sta cx
         jsr tcp_abort
         jsr source_close
+        jsr store_stop
         lda #0
+        sta xfer
+        sta rx_on
+        sta pasv
++       lda #0
         sta greeted
         sta line_ready
         sta linelen
-        sta xfer
-        sta rx_on
         sta logged
         sta fails
-        jsr store_stop
-        lda #0
         sta cwd
         sta idle
         sta idle+1
@@ -2631,6 +2659,8 @@ app_accept:
         sta ad+1
         lda cx
         beq +
+        lda h_on                ; a browser's request, and what comes with it
+        lbne http_accept
         lda rx_on               ; an upload: into the file buffer, as much as it has room for
         lbne store_take
         rts
@@ -2676,6 +2706,7 @@ app_accept:
 
 ; what the session has to do, between frames
 app_poll:
+        jsr http_poll           ; (and a browser's request)
         lda conns+c_state
         bne +
         lda greeted             ; the client is gone: for the next one
@@ -2720,11 +2751,13 @@ app_poll:
         lda #0
         sta cx
         jsr tcp_out
-+       jsr xfer_poll
++       lda h_on                ; (while a browser is served, FTP waits)
+        bne .wait
+        jsr xfer_poll
         lda line_ready          ; a command, when nothing is being sent and the last reply
-        beq -                   ; is acknowledged
+        beq .wait               ; is acknowledged
         lda xfer
-        bne -
+        bne .wait
         lda conns+c_txlen
         ora conns+c_txlen+1
         bne -
@@ -2733,8 +2766,9 @@ app_poll:
         sta linelen
         lda conns+c_flags
         and #CF_CLOSE
-        bne -
+        bne .wait
         jmp command
+.wait   rts
 
 ; the transfer on the data connection, step by step
 !zone
@@ -2788,11 +2822,12 @@ xfer_poll:
         lda xkind
         cmp #4
         bne .send
-        jsr store_step          ; an upload: sector by sector to the card, until the client
-        lda xerr                ; has closed the connection and all is written
+        jsr store_step          ; an upload: to the card, until the client has sent all of it
+        lda xerr                ; and all is written
         bne +
         lda xdone
         lbeq .rts
+        jsr http_stored         ; (a browser is told so before the connection closes)
         lbra .close
 +       lda #CONN               ; it cannot go on: the client hears it at once
         sta cx
@@ -2854,12 +2889,19 @@ xfer_poll:
         bne .broken
         lda xerr                ; (0: all went well)
         bra .last
-.not3   lda conns+c_txlen       ; the last word, when the control connection is free for it
+.not3   lda h_on                ; a browser's: that was it
+        beq +
+        jsr source_close
+        lda #0
+        sta xfer
+        rts
++       lda conns+c_txlen       ; the last word, when the control connection is free for it
         ora conns+c_txlen+1
         lbne .rts
         jsr source_close
         lda #0
         sta xfer
+        sta pasv
         lda xfinal
         asl
         tax
@@ -2879,6 +2921,9 @@ fill:   lda #<dbuf
         lda #0
         sta outn
         sta outn+1
+        lda xkind
+        cmp #5
+        lbeq fill_html
         jmp fill_list
 fill_set:
         lda outn
@@ -3242,6 +3287,8 @@ pasv_open:
 +       lda pport+1
         ora #$c0
         sta pport+1
+        ldx #1
+        stx pasv
         ldx #CONN
         ldy pport
         jmp tcp_listen_on
@@ -3275,7 +3322,7 @@ c_list: lda #1
 +       stx listroot
         jsr goto_all
         bcc .nodir
-        lda conns+CONN+c_state
+        lda pasv
         beq .nodata
         lda #H_OPENDIR
         jsr hyppo
@@ -3329,7 +3376,7 @@ c_retr: jsr resolve
         lda dirent+D_ATTR
         and #A_DIR
         bne .nofile
-        lda conns+CONN+c_state
+        lda pasv
         beq .nodata
         ldx #3
 -       lda dirent+D_LENGTH,x
@@ -3980,7 +4027,7 @@ buf_slide:
 resolve:
         ldx argx
         ldy #0
-        lda line,x
+        jsr rget
         cmp #'/'
         beq .comp
 -       lda cwd,y
@@ -3988,7 +4035,7 @@ resolve:
         sta npath,y
         iny
         bne -
-.comp   lda line,x
+.comp   jsr rget
         cmp #'/'
         bne +
         inx
@@ -3996,7 +4043,7 @@ resolve:
 +       cmp #0
         beq .done
         stx t1                  ; a part of it: from t1 up to t2
--       lda line,x
+-       jsr rget
         beq +
         cmp #'/'
         beq +
@@ -4008,7 +4055,7 @@ resolve:
         sbc t1
         sta t0
         ldx t1
-        lda line,x
+        jsr rget
         cmp #'.'
         bne .append
         lda t0
@@ -4016,7 +4063,9 @@ resolve:
         beq .skip               ; ".": here
         cmp #2
         bne .append
-        lda line+1,x
+        inx
+        jsr rget
+        dex
         cmp #'.'
         bne .append
 -       cpy #0                  ; "..": the last part away
@@ -4031,7 +4080,7 @@ resolve:
         iny
 -       cpx t2
         beq .skip
-        lda line,x
+        jsr rget
         sta npath,y
         inx
         iny
@@ -4045,6 +4094,14 @@ resolve:
         sta npath,y
         sty nplen
         sec
+        rts
+
+; the character at X of what resolve reads: FTP's command line, or a browser's path
+rget:   bit rsel
+        bmi +
+        lda line,x
+        rts
++       lda hpath,x
         rts
 
 ; Hyppo's current directory becomes npath, all of it, or its first walklen
@@ -4154,6 +4211,7 @@ find_part:
 
 !source "modules/ftpdw.asm"
 !source "modules/ftpdc.asm"
+!source "modules/ftpdh.asm"
 
 ; --- the texts -------------------------------------------------------------------------------------
 ; for the screen (capitals)
@@ -4176,6 +4234,9 @@ t_dhcp: !text "ASKING FOR AN ADDRESS (DHCP) ", 0
 t_nodhcp:
         !text 13, "NO ANSWER: IS THE CABLE IN, AND A DHCP SERVER ON THE NETWORK?", 13, 0
 t_at:   !text "FTP://", 0
+t_webat:
+        !text "FOR A BROWSER: HTTP://", 0
+t_web:  !text "  WEB ", 0
 t_at2:  !text " - ANY KEY STOPS THE SERVER", 13, 0
 t_stopped:
         !text "THE FTP SERVER HAS STOPPED.", 13, 0

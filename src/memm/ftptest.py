@@ -330,7 +330,8 @@ def main():
         m65("type", 'run"ftp"~M')
         up = ["FTPD 1.1 - THE SD CARD'S FILES FOR AN FTP CLIENT", "READING ONLY: NOTHING ON THE CARD CAN BE CHANGED",
               "NO PASSWORD: ANYONE WHO CAN REACH IT IS LET IN", "ONLY FOR CLIENTS IN THIS NETWORK",
-              re.compile(r"ASKING FOR AN ADDRESS \(DHCP\) \.+"), "FTP://10.65.0.65 - ANY KEY STOPS THE SERVER"]
+              re.compile(r"ASKING FOR AN ADDRESS \(DHCP\) \.+"), "FOR A BROWSER: HTTP://10.65.0.65",
+              "FTP://10.65.0.65 - ANY KEY STOPS THE SERVER"]
         upw = [up[0], "READING AND WRITING: A CLIENT CAN STORE AND DELETE FILES"] + up[2:]
         if not expect("the server: an address from the DHCP server", up, after='RUN"FTP"', last=None):
             return
@@ -355,6 +356,7 @@ def main():
         m65("type", 'run"ftp"~M')
         if expect("started a second time", up, after='RUN"FTP"', last=None):
             client("again")
+            client("webro")
             m65("type", " ")
             expect("and stopped", ["CLIENT GONE", "THE FTP SERVER HAS STOPPED."], after="FTP://")
         m65("type", 'run"ftpw"~M')
@@ -362,6 +364,8 @@ def main():
             client("write")
             card_check("the card after the uploads")
             system_check("the card after the uploads")
+            client("web")
+            card_check("the card after the web side's uploads")
             docker("exec", CONTAINER, "sh", "-c", "echo 11 > /tmp/drop")
             client("wloss")
             docker("exec", CONTAINER, "sh", "-c", "echo 0 > /tmp/drop")

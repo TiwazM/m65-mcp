@@ -43,7 +43,7 @@ that release; it runs in Xemu and on an R6 (see "FTPD" below).
 | `memm.inc` | for a program (find a module, call it) and for a module (its header) |
 | `modules/hello.asm` | `HELLO.MEM`, a first module: three entries |
 | `modules/mcplib.asm` | `MCPLIB.MEM`, the M65-MCP SDK's library as a module |
-| `modules/ftpd.asm`, `modules/ftpdw.asm`, `modules/ftpdc.asm` | `FTPD.MEM`, an FTP server for the SD card's files (see "FTPD" below); the second file is its writing side, the third its settings and the login |
+| `modules/ftpd.asm`, `modules/ftpdw.asm`, `modules/ftpdc.asm`, `modules/ftpdh.asm` | `FTPD.MEM`, an FTP server for the SD card's files (see "FTPD" below); the second file is its writing side, the third its settings and the login, the fourth its web side |
 | `examples/hello.asm` | a program that calls `HELLO` |
 | `examples/mcpdemo.asm` | a program that calculates with the MCP and prints through `MCPLIB` |
 | `examples/ftp.asm` | `FTP` and `FTPW`, the programs that start the FTP server |
@@ -172,6 +172,7 @@ READING ONLY: NOTHING ON THE CARD CAN BE CHANGED
 NO PASSWORD: ANYONE WHO CAN REACH IT IS LET IN
 ONLY FOR CLIENTS IN THIS NETWORK
 ASKING FOR AN ADDRESS (DHCP) .
+FOR A BROWSER: HTTP://192.168.1.65
 FTP://192.168.1.65 - ANY KEY STOPS THE SERVER
 CLIENT 192.168.1.20
   LIST /
@@ -186,8 +187,8 @@ address from the router and sent 510 to 670 KB a second to a computer on
 Wi-Fi. Writing (`FTPW`) has run there on the R6's internal SD card: it
 takes 565 to 595 KB a second.
 
-The server itself is the module `FTPD.MEM` (15 KB of code, and 33 KB of
-buffers after it); `FTP` and `FTPW` are the 400 bytes that find it and
+The server itself is the module `FTPD.MEM` (21 KB of code and texts, and
+27 KB of buffers after it); `FTP` and `FTPW` are the 400 bytes that find it and
 call its entry 1, with a 0 or a 1 in A for reading only or writing too.
 From a client, with the address the screen shows:
 
@@ -200,6 +201,37 @@ lftp 192.168.1.65                               # or any other client, in passiv
 
 Any user name and password will do, and none is needed, unless the card
 has settings that say otherwise:
+
+### In a browser
+
+The same server answers a browser at `http://` and its address, with a
+page for every directory: its directories and files as links, a file's
+length beside it. A click on a file fetches it. Started with `FTPW`, the
+page also has a button to choose files and takes files dropped on it,
+which it stores in the directory shown, one after the other, and a
+delete button beside every file. With a password in `FTPD.CFG` the
+browser asks for the name and password.
+
+| the browser asks | |
+|---|---|
+| `GET` of a directory | its page |
+| `GET` of a file | the file |
+| `PUT` of a file | `FTPW`: the request's body becomes the file (a file of that name is replaced) |
+| `DELETE` of a file | `FTPW`: it is deleted |
+
+So `curl -T GAME.D81 http://192.168.1.65/` stores a file too, and
+`curl -X DELETE` deletes one. What to know:
+
+- **One connection at a time**, and every answer ends with it closed. A
+  browser copes with that; several files are stored one after the other.
+- **Not while FTP transfers**: the browser's connection uses the place of
+  FTP's data connection. From an FTP client's `PASV` to the end of its
+  transfer, and for as long as it stays connected after a `PASV` without
+  one, a browser gets no answer; and while a browser is served, an FTP
+  command waits.
+- **HTTP, not HTTPS**: the name and password go over the network as they
+  are, as FTP's do.
+- The page's storing and deleting needs the browser's JavaScript.
 
 ### Its settings: FTPD.CFG
 
@@ -344,7 +376,7 @@ What to know about it:
 ### Its test
 
 `python3 -I src/memm/ftptest.py` runs the server in Xemu against a real
-TCP and real clients: 182 checks, all passing on 2026-12-02.
+TCP and real clients: 236 checks, all passing on 2026-12-03.
 
 - The other end of the cable is a Linux in a Docker container
   (`tools/ftpnet`): its kernel's TCP, `dnsmasq` as the DHCP server, and
@@ -391,6 +423,21 @@ right ones let the client in, `curl` with and without them, the settings
 fetched and new ones stored, which count after the next start; a client
 from another network is refused, and let in with `REMOTE=YES`. Without
 the file, the server refuses to store one.
+
+For the web side it asks as a browser does (Python's `http.client`): the
+page of the first directory and of others, with and without the slash,
+names with spaces, files against their originals, twenty pages in a row;
+files of 0 to 3,000,000 bytes and a disk image stored with `PUT` and
+fetched again, a long name, a file replaced; `DELETE`; the refusals (no
+such file, a directory, a name that cannot be, another method, the
+settings); a connection that says nothing, which is closed after five
+seconds; an upload that ends before all of it has come, of which nothing
+is kept; an FTP client and the web side at the same time; the page of a
+read-only server, which has no means to change anything, and its 403;
+and with a password, the 401 that makes a browser ask, and the page with
+the right name and password. A real browser was pointed at it once, by
+hand: the page, a file stored and deleted with the page's own script,
+a directory opened.
 
 After the uploads and again on the full card, three readers look at the
 card image: `tools/fatcheck.py`, which walks the whole file system (the
