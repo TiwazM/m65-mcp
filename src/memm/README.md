@@ -10,7 +10,8 @@ module by name and call it.
 MEMM 1.0 - MEGA65 EXTENDED MEMORY MANAGER
 HELLO.MEM LOADED HIGH AT $60100, 84 BYTES
 MCPLIB.MEM LOADED HIGH AT $60200, 1014 BYTES
-128K EXTENDED MEMORY: 2 MODULES, 126K FREE
+FTPD.MEM LOADED HIGH AT $60600, 49152 BYTES
+128K EXTENDED MEMORY: 3 MODULES, 78K FREE
 ```
 
 It needs a core that has the RAM (see "The core" below). On any other
@@ -28,7 +29,8 @@ the memory test from the disk, and its twin with the faults, which it
 named). The core of release
 [v1.2](https://github.com/TiwazM/m65-mcp/releases/tag/v1.2), the same
 with the newer 720p, passed those steps loaded over JTAG. That release
-has the core file and the disk.
+has the core file and the disk. `FTPD`, the FTP server, is newer than
+that release; it runs in Xemu and on an R6 (see "FTPD" below).
 
 ## What is here
 
@@ -41,11 +43,14 @@ has the core file and the disk.
 | `memm.inc` | for a program (find a module, call it) and for a module (its header) |
 | `modules/hello.asm` | `HELLO.MEM`, a first module: three entries |
 | `modules/mcplib.asm` | `MCPLIB.MEM`, the M65-MCP SDK's library as a module |
+| `modules/ftpd.asm` | `FTPD.MEM`, an FTP server for the SD card's files (see "FTPD" below) |
 | `examples/hello.asm` | a program that calls `HELLO` |
 | `examples/mcpdemo.asm` | a program that calculates with the MCP and prints through `MCPLIB` |
+| `examples/ftp.asm` | `FTP`, the program that starts the FTP server |
 | `memtest.asm` | `MEMTEST`, a test of the extended memory itself (see "MEMTEST" below) |
 | `tools/mkd81.py` | makes the disk image |
 | `build.sh`, `test.py` | build everything into `out/`; try it in Xemu |
+| `ftptest.py`, `tools/ftpnet/` | the FTP server's test: Xemu, and a Linux in a container at the other end of its network cable |
 
 ## Trying it
 
@@ -86,9 +91,9 @@ loads nothing again.
 
 ## A module
 
-A module is assembled to run at `$4000` and is at most 16 KB, because that
-is where it shows while it is called: the caller maps it to `$4000-$7FFF`
-for the call. It starts with sixteen bytes (`+memm_module` in `memm.inc`
+A module is assembled to run at `$4000`, and its code is at most 16 KB,
+because that is where it shows while it is called: the caller maps it to
+`$4000-$7FFF` for the call. It starts with sixteen bytes (`+memm_module` in `memm.inc`
 writes them) and then its jump table, three bytes an entry:
 
 ```
@@ -100,7 +105,12 @@ writes them) and then its jump table, three bytes an entry:
 ```
 
 On the disk it is an ordinary PRG file (its load address, `$4000`, is not
-used).
+used). The length in its header may be more than the file has: what is
+beyond the file is the module's own memory, which the loader reserves and
+does not clear. `FTPD` has its buffers there. That memory may reach beyond
+the 16 KB: the rest never shows at `$4000`, but the module can find its
+own place in MEMM's directory and have the DMA copy to and from it, as
+`FTPD` does with a buffer of 32 KB.
 
 What a module can count on, and what not:
 
@@ -113,6 +123,12 @@ What a module can count on, and what not:
 - Printing through the KERNAL (`$FFD2`) works from a module with ROM
   920413, scrolling included. No other KERNAL call has been tried from
   one; disk access in particular changes the memory map itself.
+- Hyppo's calls (the trap at `$D640`) work from a module, those for the SD
+  card's files among them. Hyppo reads the lower 32 KB as they are mapped
+  when it is called, so the page it wants for a directory entry can be one
+  of the module's own.
+- A module may set its own base page (`TAB`), if it gives the KERNAL its
+  page 0 back for every call and before it returns.
 - A module cannot call another module.
 
 ## A program
@@ -140,6 +156,144 @@ BASIC 65 runs under (`RUN`, or `SYS` with the default `BANK`), and put it
 back when they are done. The code that calls them, and `+memm_library`
 itself, must be below `$4000`: whatever the program has at `$4000-$7FFF`
 is out of sight during a call.
+
+## FTPD
+
+`RUN"FTP"` makes the MEGA65 an FTP server for the files on its SD card
+(the FAT32 part, where the disk images are), until a key is pressed. This
+version is read-only: a client can look around and fetch files.
+
+```
+FTPD 1.0 - THE SD CARD'S FILES FOR AN FTP CLIENT (READ-ONLY)
+ASKING FOR AN ADDRESS (DHCP) .
+FTP://192.168.1.65 - ANY KEY STOPS THE SERVER
+CLIENT 192.168.1.20
+  LIST /
+  SEND /MEGA65.D81
+CLIENT GONE
+```
+
+**Where it stands (2026-12-02):** it runs in Xemu, with a Linux at the
+other end of the network, and on one MEGA65, an R6 with the 512 KB core
+on a home network (see "Its test" below for both). There it got its
+address from the router and sent 510 to 600 KB a second to a computer on
+Wi-Fi.
+
+The server itself is the module `FTPD.MEM` (8.7 KB of code, and 39 KB of
+buffers after it); `FTP` is the 400 bytes that find it and call its
+entry 1. From a client, with the address the screen shows:
+
+```
+curl ftp://192.168.1.65/                        # the root directory
+curl -O ftp://192.168.1.65/MEGA65.D81           # a file
+lftp 192.168.1.65                               # or any other client, in passive mode
+```
+
+Any user name and password will do, and none is needed.
+
+| the client says | |
+|---|---|
+| `USER`, `PASS` | any |
+| `PWD`, `CWD`, `CDUP` | the directory; paths with `/`, `.` and `..` |
+| `PASV`, `EPSV` | the data connection, opened by the client |
+| `LIST`, `NLST` | a directory, as `ls -l` writes it or the names only |
+| `RETR`, `SIZE` | a file, its length |
+| `SYST`, `FEAT`, `TYPE`, `MODE`, `STRU`, `OPTS`, `NOOP`, `ABOR`, `QUIT` | answered |
+| `STOR`, `DELE`, `MKD`, `RMD`, `RNFR`, `APPE` | 550: read-only |
+| `PORT`, `EPRT` | 502: passive mode only |
+
+How it is made, in short (the source's first page has more):
+
+- The Ethernet controller is polled: a module runs with interrupts off.
+- It asks a DHCP server for its address, under the name `MEGA65`.
+- It answers ARP and ping. It never asks for an address itself: an answer
+  goes to where the question came from, so it needs no netmask and no
+  router's address, and works through a router all the same.
+- Its TCP has two connections, the control connection and one for data.
+  Up to 32 KB of a file are on their way to the client at a time, in
+  segments of 1,460 bytes. When the client acknowledges the same byte
+  three times, or nothing for half a second, the first segment it has
+  not acknowledged is sent again, and then the next one it misses for
+  every answer. The wait doubles each time it passes in vain; after the
+  ninth the connection is given up.
+- The directories come from Hyppo, entry by entry. A file's sectors the
+  server reads from the card itself, following the FAT: Hyppo's call
+  returns only when the card has answered, and the server would rather
+  send while the card reads: it asks for the next sector first and then
+  makes the segment. The DMA copies a sector into the 32 KB buffer, and
+  a segment from there to the Ethernet controller.
+
+What to know about it:
+
+- **One client at a time.** A second one is refused while the first is
+  connected, and a client that says nothing for five minutes is dropped.
+  A client that opens several connections at once must be told to use
+  one.
+- **The MEGA65 does nothing else meanwhile**: interrupts are off until a
+  key ends the server. BASIC, the mounted disk and the other modules are
+  as they were afterwards.
+- **Passive mode only**, which is what today's clients use by themselves.
+- **DHCP only.** There is no way to give it a fixed address, and it does
+  not renew its lease: on a network with short leases, stop and start it.
+- **Names come as Hyppo gives them**: in capitals, long names up to 64
+  characters. A client may write them in small or capital letters. A
+  file with a long name is found by that name only, not by its short one
+  (`MEGADE~1.D81`). Every entry is dated 1 January 1980, because Hyppo
+  does not pass the date on.
+- **Anyone on the network can read the card** while the server runs.
+- **IPv4 only**, and no fragments: neither is needed on a home network.
+- Not tried: the RESTORE key while it runs, and a run of hours.
+
+### Its test
+
+`python3 -I src/memm/ftptest.py` runs the server in Xemu against a real
+TCP and real clients: 71 checks, all passing on 2026-12-02.
+
+- The other end of the cable is a Linux in a Docker container
+  (`tools/ftpnet`): its kernel's TCP, `dnsmasq` as the DHCP server, and
+  the clients Python's `ftplib`, `curl`, `wget`, `lftp` and `tnftp`.
+- Xemu's Ethernet reaches it over a TCP connection, `-ethertap
+  tcp:127.0.0.1:6565`, an addition to the `mcp` branch's Xemu (see "The
+  core" below): Xemu's own way, a TAP device, is for Linux only.
+  `bridge.py` in the container passes the frames to a TAP device there,
+  and can lose every Nth frame on purpose.
+- The SD card is a copy of Xemu's image with test files put on it by
+  `mtools`, so every byte the server sends has a known original: files of
+  0, 1, 512, 4,096, 70,001 and 300,000 bytes, a long name, a directory in
+  a directory.
+
+It checks the listing and every file against the originals, paths and
+names in other letters, the refusals (no such file, read-only, active
+mode, a second client), a transfer the client breaks off, a client that
+never opens the data connection, a silent client, the same downloads with
+every eleventh frame lost in both directions, a key that stops the server
+with a client connected, a second start, and a start with no DHCP server
+and on a machine without the extended memory. In Xemu `curl` gets about
+950 KB a second (180 with the first way of sending); that says little
+about a MEGA65, whose card takes its time for a sector and Xemu's none.
+
+On a MEGA65 (2026-12-02): an R6 with the 512 KB core, the disk mounted
+from its SD card, a cable to a home router, and a Mac on that network's
+Wi-Fi as the client (Python's `ftplib` and `curl`). The address came by
+DHCP at the first or second try, ten pings of ten came back, and 31
+checks passed: the listing of a card with 93 entries in its root, a disk
+image fetched and compared with the file that had been put on the card,
+5 MB fetched twice with the same result, long names, a directory, the
+refusals, a second client, a transfer broken off, six clients in a row,
+a key to stop it and a second start. Not done there: lost frames on
+purpose, the silent client, a start without a DHCP server.
+
+The speed there: 112 to 121 KB a second with the first way of sending
+(2 KB, then a wait for the answer, and the card read through Hyppo), and
+510 to 600 with the one described above: 420 to 490 while a segment was
+still made before the card was asked for the next sector, the rest from
+asking first. A file of 110 MB came over in 3 minutes 5 seconds, every
+byte as in the original. The 5 MB file had the same checksum every
+time.
+
+Seen once each and not explained: on the very first try the client's
+connection failed with "no route to host" right after the pings, and in
+a later run one ping of ten got no answer (sixty more all did).
 
 ## MEMTEST
 
@@ -229,7 +383,10 @@ RAMs, the 512 KB take 128.
 - **Xemu** has 384 KB as well; the `mcp` branch of TiwazM/xemu_ai_agent
   has an option for the rest, `-ram512`: for the CPU and the DMA, and its
   VIC-IV shows a text screen from there (MEMTEST's check). A character
-  set above `$60000` it does not take from there.
+  set above `$60000` it does not take from there. For `FTPD`'s test its
+  Ethernet also works on macOS, over a TCP connection (`-ethertap
+  tcp:HOST:PORT`); that addition is in the local checkout only, not yet
+  on GitHub.
 
 Nothing in the system uses the new part: the ROM and BASIC 65 know
 384 KB, and on a core without it a write there is dropped. From BASIC 65:

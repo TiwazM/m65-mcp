@@ -116,7 +116,7 @@ def main():
         expect("start-up: the modules load, then AUTOEXEC.BAT", [
             "MEMM 1.0 - MEGA65 EXTENDED MEMORY MANAGER",
             "HELLO.MEM LOADED HIGH AT $60100, 84 BYTES",
-            "128K EXTENDED MEMORY: 2 MODULES, 126K FREE",
+            "128K EXTENDED MEMORY: 3 MODULES, 78K FREE",
             'TRY: RUN"HELLO" AND RUN"MCPDEMO"'])
         run("HELLO")
         expect("a program calls a module", [
@@ -129,7 +129,7 @@ def main():
         time.sleep(4)
         expect("a reset finds it resident", [
             "MEMM 1.0 - MEGA65 EXTENDED MEMORY MANAGER", "ALREADY RESIDENT.",
-            "128K EXTENDED MEMORY: 2 MODULES, 126K FREE"])
+            "128K EXTENDED MEMORY: 3 MODULES, 78K FREE"])
         run("MEMTEST")
         wait("GO ON (Y/N)?")
         m65("type", "y")
@@ -146,7 +146,7 @@ def main():
         m65("type", "boot~M")
         expect("after it, BOOT loads the modules again", [
             "HELLO.MEM LOADED HIGH AT $60100, 84 BYTES",
-            "128K EXTENDED MEMORY: 2 MODULES, 126K FREE"], after="BOOT")
+            "128K EXTENDED MEMORY: 3 MODULES, 78K FREE"], after="BOOT")
         m65("prg", "-r", os.path.join(HERE, "out", "memtest-fault.prg"))
         wait("GO ON (Y/N)?")
         m65("type", "y")

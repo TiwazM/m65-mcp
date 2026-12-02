@@ -105,6 +105,11 @@ MCPLIB.MEM LOADED HIGH AT $60200, 1014 BYTES
 - **A reset keeps the modules**: the loader finds its own header at
   `$60000` and loads nothing again. When it is done it runs
   `AUTOEXEC.BAT`, a BASIC program, if the disk has one.
+- **`FTPD.MEM`**, newer than release v1.2 and so not on its disk, is an
+  FTP server for the SD card's files, read-only for now: `RUN"FTP"`, and
+  a client on the network can list and fetch them until a key is pressed.
+  It runs in Xemu and on an R6 on a home network, where it sends 510 to
+  600 KB a second ([`src/memm`](../src/memm/README.md), "FTPD").
 - **`MEMTEST`**, on the same disk, tests the 128 KB themselves: nine
   checks (patterns, addresses, random data, a march, the DMA, a `MAP`
   window, the lower 384 KB unchanged, the VIC-IV showing a screen from
@@ -191,7 +196,7 @@ newest commit. On top of it:
 | `src/vhdl/mcp.vhdl` | The unit: registers, command queue, programs, scoreboard, vectors and matrices |
 | `src/vhdl/mcp_fpu.vhdl` | Its arithmetic core |
 | `src/vhdl/mcp_ram.vhdl` | Its program memory |
-| [`src/memm/`](../src/memm/README.md) | MEMM: the loader, the modules, two example programs, MEMTEST, and their test in Xemu |
+| [`src/memm/`](../src/memm/README.md) | MEMM: the loader, the modules (the FTP server among them), the example programs, MEMTEST, and their tests in Xemu |
 | `m65build/` | The Vivado build in Docker, and the utilization report |
 
 ## Building and testing
@@ -236,6 +241,7 @@ MEMM and the memory test (ACME, `m65rs`; the test wants the Xemu of the
 ```
 zsh src/memm/build.sh                   # src/memm/out/memm.d81, and the files in it
 python3 -I src/memm/test.py             # the disk in Xemu, with the 512 KB and without
+python3 -I src/memm/ftptest.py          # the FTP server in Xemu, with a Linux container as its network (needs Docker)
 ```
 
 ## History
