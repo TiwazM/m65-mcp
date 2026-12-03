@@ -1119,6 +1119,15 @@ As stage 1 was, each before the next:
    the grid, the screen and a brush; the grid and the frame buffer are
    the host's byte for byte, in Xemu and on the R6, at 50 or 60 frames a
    second.
+7. **Particles, links, contacts and cells together on the MEGA65:
+   done,** [`demo/humbug/`](demo/humbug/README.md): ornaments that hang
+   in a tree of cells until it burns under them and then push each
+   other into a heap, rigid sticks and a rope of links, a flame that is
+   a particle and lights the tree, and the burnt tree itself, a rigid
+   body of 19 particles that falls over (one looped program of 159
+   entries: 56 links three times a step, 231 pairs, CIN and COUT). The grid, the
+   particles and the frame buffer are the host's byte for byte, in Xemu
+   and on the R6.
 
 ### Not in it
 

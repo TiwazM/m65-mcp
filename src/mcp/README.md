@@ -30,9 +30,9 @@ The MEGA65 Mathematics Coprocessor.
   unit (a grid of cells that the unit steps by a table of rules a
   program loads) is in the model (stage 7) and in VHDL, checked in
   simulation and on a MEGA65 R6 in a trial core that meets timing, in
-  the reference (its section 16) with an SDK example, and in Xemu; a
-  demo runs on it (`demo/cells/`). No released core has MCP-4 yet: v1.2
-  is MCP-3.
+  the reference (its section 16) with an SDK example, and in Xemu;
+  two demos run on it (`demo/cells/`, `demo/humbug/`). No released core
+  has MCP-4 yet: v1.2 is MCP-3.
 - **What is known to be wrong:** [`ISSUES.md`](ISSUES.md).
 
 MCP-1 is built and checked in simulation and on a MEGA65 R6 (board test:
@@ -82,6 +82,7 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 | `demo/particles/` | MCP-4's first program: 255 particles (balls, a rope bridge, a cloth, soft and rigid bodies) and a hand that pushes, holds and tears; the MCP does the dynamics in its state memory, the 45GS02 finds the pairs that may touch; 50 or 60 frames a second ([its README](demo/particles/README.md)) |
 | `demo/smoke/` | MCP-4's second: smoke as a fluid on 64 x 64 cells of four FP32, the state memory's 128 KB; every pass a looped MCP program, the picture the MCP's own; 25 or 30 steps a second ([its README](demo/smoke/README.md)) |
 | `demo/cells/` | MCP-4's cell unit at work: sand, water, oil, wood, fire and smoke on 160 x 100 cells, stepped by one command from a table of rules the program loads; a brush to paint with; 50 or 60 frames a second. For the trial core with the cell unit, or Xemu ([its README](demo/cells/README.md)) |
+| `demo/humbug/` | a Christmas show on MCP-4: a tree of cells whose needles burn and whose wood chars; ornaments that are particles and push each other apart, rigid sticks (candy canes, the star, a kicked candle) and a rope of lights made with links, all asking the cells (CIN), the candle's flame setting them alight (COUT); the burnt tree, a rigid body of 39 links, falling over; a room's picture behind, a green creature; the same on the host frame for frame; 50 or 60 frames a second. For the trial core with the cell unit, or Xemu ([its README](demo/humbug/README.md)) |
 
 ## Running the checks
 
