@@ -512,8 +512,184 @@ def preview(out, movie=True, at=(60, 200, 252, 262, 330, 420, 500, 580, 680, 800
     if mv:
         mv.stdin.close()
         mv.wait()
+        import wave                                                 # and the sound under it, as the host renders it
+        with wave.open(os.path.join(out, "preview.wav"), "wb") as wv:
+            wv.setnchannels(1)
+            wv.setsampwidth(2)
+            wv.setframerate(22050)
+            wv.writeframes(render_sound(h.sound.w, T_END).tobytes())
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", os.path.join(out, "preview.mp4"), "-i",
+                        os.path.join(out, "preview.wav"), "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-shortest",
+                        os.path.join(out, "preview_sound.mp4")], check=True)
     rows = [np.concatenate(shots[i:i + 3], 1) for i in range(0, len(shots), 3)]
     png(os.path.join(out, "preview.png"), np.concatenate(rows, 0))
+
+
+# ---------------------------------------------------------------- the sound
+# Two pairs of SIDs, each pair written alike (right and left). The first: two voices for the
+# ornaments' tings, the third for what the script says (steps, the kick, a laugh, the tree's
+# creaking and its crash). The second: the fire, as loud as the cells are busy (CCHANGED).
+SID_CLOCK = 1.0e6                       # (PAL's and NTSC's are 2% off this: no matter for noises)
+TING_HZ = (1046.5, 1174.7, 1318.5, 1568.0, 1760.0, 2093.0)   # an ornament's note by its colour; the star's
+N_TING = N_BALLS + 1                    # what rings as it lands: the ornaments and the star
+T_CRASH = 681                           # the trunk's top reaches the floor (`humbug.py out` checks that it does)
+FIRE_FROM = 128                         # blocks changed a frame: under that the fire is not heard; 16 more, a step louder
+
+
+def sidf(hz):
+    return int(round(hz * 16777216 / SID_CLOCK))
+
+
+def script():
+    """the third voice's doings: (frame, Hz, control, AD, SR), by frame, no two in one"""
+    ev = []
+
+    def note(t, hz, ctrl, ad, sr, frames):
+        ev.extend(((t, hz, ctrl | 1, ad, sr), (t + frames, hz, ctrl, ad, sr)))
+
+    for k, t in enumerate(range(T_WALK, T_KICK - 36, 8)):           # its steps as it walks in
+        note(t, 92 if k % 2 else 80, 0x10, 0x03, 0x00, 3)
+    ev += [(T_KICK, 2600, 0x81, 0x05, 0x00), (T_KICK + 1, 200, 0x11, 0x05, 0x00),      # the kick: a smack, a thud going down
+           (T_KICK + 2, 150, 0x11, 0x05, 0x00), (T_KICK + 3, 110, 0x11, 0x05, 0x00),
+           (T_KICK + 4, 80, 0x11, 0x05, 0x00), (T_KICK + 8, 80, 0x10, 0x05, 0x00)]
+    for t in range(T_CHEER + 20, T_FALL - 70, 90):                  # it laughs: ha ha ha ha ha, five a second, each
+        for i, hz in enumerate((360, 330, 300, 275, 250)):          #   "ha" a breath of noise and a vowel that falls,
+            f = t + 11 * i                                          #   and each beginning lower than the last
+            ev.append((f, 3600, 0x81, 0x00, 0xA3))
+            ev.extend((f + 1 + k, hz * g, 0x41, 0x00, 0xA3) for k, g in enumerate((1.0, 0.94, 0.87, 0.79)))
+            ev.append((f + 5, hz * 0.79, 0x40, 0x00, 0xA3))
+    for k, dt in enumerate((0, 12, 22, 31, 39, 46, 52, 58, 63, 68, 72)):   # the tree creaks, faster and faster,
+        note(T_FALL + dt, 110 - 4 * k, 0x20, 0x00, 0xF0, 2)
+    ev += [(T_CRASH, 420, 0x81, 0x0A, 0x00), (T_CRASH + 2, 260, 0x81, 0x0A, 0x00),    #   and comes down
+           (T_CRASH + 5, 160, 0x81, 0x0A, 0x00), (T_CRASH + 9, 100, 0x81, 0x0A, 0x00), (T_CRASH + 45, 100, 0x80, 0x0A, 0x00)]
+    ev.sort()
+    assert len({e[0] for e in ev}) == len(ev) and ev[-1][0] < T_END
+    return ev
+
+
+SID1_SET = ((0x05, 0x08), (0x06, 0x08), (0x0C, 0x08), (0x0D, 0x08), (0x10, 0x00), (0x11, 0x04), (0x18, 0x0F))
+SID2_SET = ((0x00, 0x00), (0x01, 0xC0), (0x05, 0x01), (0x06, 0x00), (0x07, 0x00), (0x08, 0x05), (0x0C, 0xA0), (0x0D, 0xC8),
+            (0x04, 0x80), (0x0B, 0x81), (0x18, 0x10))      # (as humbug.asm sets the two pairs up)
+
+
+class Sound:
+    """what humbug.asm's sound routine does, frame by frame: its counts are compared (run.py)"""
+
+    def __init__(self):
+        self.rnd, self.fire, self.crk, self.tv = 1, 0, 0, 0
+        self.tpend = [0, 0]
+        self.prevy, self.prevdy = [0] * N_TING, [0] * N_TING
+        self.tings = self.cracks = self.events = self.at = 0
+        self.script = script()
+        self.frame = 0
+        self.w = [(0, s_, r, v) for s_, regs in enumerate((SID1_SET, SID2_SET)) for r, v in regs]   # (frame, pair, register, value)
+
+    def random(self):
+        r = self.rnd << 1
+        self.rnd = (r & 255) ^ 0x1D if r > 255 else r
+        return self.rnd
+
+    def step(self, t, changed, pix):
+        f = self.frame
+        self.frame += 1
+        w = lambda pair, r, v: self.w.append((f, pair, r, v))
+        v = changed - FIRE_FROM                                     # the fire: a step a frame toward how busy the cells are
+        target = 15 if changed >= 512 else 0 if v < 0 else min(15, v >> 4)
+        self.fire += (target > self.fire) - (target < self.fire)
+        w(1, 0x18, self.fire | 0x10)
+        if self.crk:                                                # a crackle: the more often the louder the fire
+            self.crk = 0
+            w(1, 0x04, 0x80)
+        elif self.random() < self.fire * 8:
+            w(1, 0x01, self.random() | 0x60)
+            w(1, 0x04, 0x81)
+            self.crk = 1
+            self.cracks += 1
+        for k in (0, 1):                                            # (a ting let go a frame ago is struck now)
+            if self.tpend[k]:
+                w(0, 0x04 + 7 * k, 0x11)
+        self.tpend = [0, 0]
+        if t == 0:
+            self.prevy, self.prevdy = [p[1] & 255 for p in pix[:N_TING]], [0] * N_TING
+            self.at = 0
+        else:
+            done = False
+            for i in range(N_TING):                                 # an ornament that fell and now does not: a ting,
+                y = pix[i][1] & 255                                 #   one a frame, the two voices in turn
+                dy = (y - self.prevy[i] + 128) % 256 - 128
+                if not done and self.prevdy[i] >= 2 and dy <= 0:
+                    done = True
+                    self.tv ^= 1
+                    self.tpend[self.tv] = 1
+                    self.tings += 1
+                    reg = sidf(TING_HZ[i % 5 if i < N_BALLS else 5])
+                    w(0, 7 * self.tv, reg & 255)
+                    w(0, 7 * self.tv + 1, reg >> 8)
+                    w(0, 7 * self.tv + 4, 0x10)
+                self.prevy[i], self.prevdy[i] = y, dy
+        while self.at < len(self.script) and self.script[self.at][0] == t:
+            _, hz, ctrl, ad, sr = self.script[self.at]
+            for r, val in ((0x0E, sidf(hz) & 255), (0x0F, sidf(hz) >> 8), (0x13, ad), (0x14, sr), (0x12, ctrl)):
+                w(0, r, val)
+            self.events += 1
+            self.at += 1
+
+
+def render_sound(writes, frames, fps=60.0, rate=22050):
+    """roughly what the SIDs are told to play, as 16-bit samples: the voices' waves and envelopes,
+    no filter but a soft one on the roar. For a listen without the machine; not the SIDs' sound"""
+    att = np.array([2, 8, 16, 24, 38, 56, 68, 80, 100, 250, 500, 800, 1000, 3000, 5000, 8000]) / 1000.0
+    spf, sub = rate / fps, 8
+    n = int(frames * spf)
+    regs = [bytearray(25), bytearray(25)]
+    env, attack, phase = np.zeros(6), [False] * 6, np.zeros(6)
+    out, roar = np.zeros(n), np.zeros(n)
+    by_frame = {}
+    for f, pair, r, v in writes:
+        by_frame.setdefault(f, []).append((pair, r, v))
+    for f in range(frames):
+        for pair, r, v in by_frame.get(f, ()):
+            if r in (4, 11, 18) and v & 1 and not regs[pair][r] & 1:
+                attack[3 * pair + (r - 4) // 7] = True              # a gate from 0 to 1: the note begins
+            regs[pair][r] = v
+        i0, i1 = int(f * spf), int((f + 1) * spf)
+        m = i1 - i0
+        for k in range(6):
+            g = regs[k // 3]
+            b = 7 * (k % 3)
+            hz = (g[b] | g[b + 1] << 8) * SID_CLOCK / 16777216
+            ctrl, ad, sr = g[b + 4], g[b + 5], g[b + 6]
+            pts = [env[k]]
+            for _ in range(sub):                                    # the envelope, eight points a frame
+                dt, e = 1.0 / (fps * sub), pts[-1]
+                if ctrl & 1:
+                    if attack[k]:
+                        e += dt / att[ad >> 4]
+                        if e >= 1:
+                            e, attack[k] = 1.0, False
+                    else:
+                        e = (sr >> 4) / 15 + (e - (sr >> 4) / 15) * np.exp(-dt * 5 / (3 * att[ad & 15]))
+                else:
+                    e *= np.exp(-dt * 5 / (3 * att[sr & 15]))
+                pts.append(e)
+            env[k] = pts[-1]
+            if max(pts) < 1e-4 or not ctrl & 0xF0:
+                continue
+            e = np.interp(np.arange(m) / m * sub, np.arange(sub + 1), pts)
+            if ctrl & 0x80:                                         # noise: a new value 16 times a period
+                idx = (phase[k] + np.arange(m) * hz * 16 / rate).astype(np.int64)
+                wave = ((idx * 2654435761 >> 7) & 255) / 127.5 - 1
+                phase[k] += m * hz * 16 / rate
+            else:
+                ph = (phase[k] + np.arange(m) * hz / rate) % 1.0
+                duty = (g[b + 2] | (g[b + 3] & 15) << 8) / 4096
+                wave = np.where(ph < duty, 1.0, -1.0) if ctrl & 0x40 else 2 * ph - 1 if ctrl & 0x20 else 2 * np.abs(2 * ph - 1) - 1
+                phase[k] = (phase[k] + m * hz / rate) % 1.0
+            vol = (regs[k // 3][0x18] & 15) / 15
+            (roar if k == 4 else out)[i0:i1] += wave * e * vol * (0.5 if ctrl & 0x80 else 0.3)
+    kern = np.exp(-np.arange(48) / 10.0)
+    out += np.convolve(roar, kern / kern.sum(), "same") * 1.6
+    return (np.clip(out * 0.6, -1, 1) * 32767).astype("<i2")
 
 
 class Host:
@@ -533,6 +709,7 @@ class Host:
         u.cmd(S.pcnt(0, len(PAIRS)), S.pcnt(1, len(LINKS)), S.pcnt(3, LINK_TIMES))
         self.entries = u.at
         self.frames = self.t = 0
+        self.sound = Sound()
         self.reset = True
         self.clocks = 0
 
@@ -575,6 +752,7 @@ class Host:
         c0 = self.u.clock()
         self.u.cmd(S.prun(self.prog, 2), S.cstep(3, 2, 0))
         self.clocks += self.u.clock() - c0
+        self.sound.step(self.t, self.u.changed(), self.pixels())
         self.frames += 1
         self.shown = self.t                                         # (the frame compose() draws)
         self.t += 1
@@ -713,6 +891,12 @@ def write(out):
            "T_FALL = %d" % T_FALL, "N_START = %d" % N_START, "N_KICKED = %d" % N_KICKED, "LINK_TIMES = %d" % LINK_TIMES,
            "NEEDLE = %d" % NEEDLE, "ASHB = %d" % ASH, "CHARRED = %d" % CHARRED]
     open(os.path.join(out, "humbug_wood.bin"), "wb").write(bytes(v for c in WOODCELLS for v in c))
+    sc = b"".join(struct.pack("<HHBBB", t, sidf(hz), ctrl, ad, sr) for t, hz, ctrl, ad, sr in script()) + b"\xff\xff"
+    open(os.path.join(out, "humbug_script.bin"), "wb").write(sc)
+    inc += ["NTING = %d" % N_TING, "FIRE_FROM = %d" % FIRE_FROM,
+            "!macro ting_note { %s }" % by([i % 5 for i in range(N_BALLS)] + [5]),
+            "!macro ting_lo { %s }" % by(sidf(hz) for hz in TING_HZ),
+            "!macro ting_hi { %s }" % by(sidf(hz) >> 8 for hz in TING_HZ)]
     open(os.path.join(out, "humbug.inc"), "w").write("\n".join(inc) + "\n")
     # the picture: for each of the window's banks, its 16 columns, each as two columns of pixels;
     # a job reads a column's 100 cells twice each (its source moves on by half a byte) and writes
@@ -739,8 +923,14 @@ if __name__ == "__main__":
     if not [a for a in sys.argv[1:] if a.startswith("--")]:
         n, a, pl, cl = write(out)
         h = Host()
-        for _ in range(600):
+        crash = None
+        for f in range(T_END):
             h.frame()
+            if crash is None and f > T_FALL and h.rec[TREE + TRUNK_N - 1, Y] > FLOOR - 1.5:
+                crash = f
+        assert crash == T_CRASH, "the trunk's top reaches the floor at frame %s, not at T_CRASH" % crash
         print("humbug: %d x %d cells by columns, %d particles; the table %d bytes, the pictures %d, the program %d entries "
-              "(%d bytes), the creature's script %d; a frame's MCP work %.3f ms by the model"
-              % (W, H, N, n, a, h.entries, pl, cl, h.clocks / 600 / CLOCK * 1e3))
+              "(%d bytes), the creature's script %d; a frame's MCP work %.3f ms by the model; a show's sound: %d tings, "
+              "%d crackles, %d of the script's %d events"
+              % (W, H, N, n, a, h.entries, pl, cl, h.clocks / T_END / CLOCK * 1e3, h.sound.tings, h.sound.cracks,
+                 h.sound.events, len(script())))

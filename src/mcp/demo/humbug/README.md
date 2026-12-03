@@ -54,6 +54,13 @@ Everything that moves by itself is MCP-4's
   candle and the star at the pixels the MCP's program left for them,
   and the banner. A stick's picture is the one of 6, 8 or 16 that is
   turned as its two particles lie.
+- **The sound comes from the same state.** The fire's roar is as loud
+  as the cell unit says the cells are busy (the count of blocks its last
+  step changed), and it crackles the more often the louder. An ornament
+  rings when it lands, its note by its colour: the 45GS02 sees in the
+  particles' pixels that one fell and now does not. The creature's
+  steps, the kick, its laugh, the tree's creaking and its crash are a
+  script by the frame.
 
 It needs a core with MCP-4's cell unit and 512 KB of chip RAM. **No
 released core has that:** it runs on the trial core of 2026-12-03
@@ -62,8 +69,8 @@ commit f51840c8 on.
 
 | | Xemu, PAL | Xemu, NTSC | MEGA65 R6, NTSC |
 |---|---|---|---|
-| frames a second | 49.6 | 59.7 | 59.4 |
-| a frame's work, the last / the longest of a show | 11.69 / 15.76 ms | 11.69 / 15.76 ms | 11.69 / 15.76 ms |
+| frames a second | 49.6 | 59.6 | 59.6 |
+| a frame's work, the last / the longest of a show | 11.72 / 15.80 ms | 11.72 / 15.80 ms | 11.72 / 15.80 ms |
 | of that, the MCP's steps (the model's clocks) | 1.87 ms | 1.87 ms | 1.87 ms |
 
 A show is 1,300 frames: 22 seconds in NTSC, 26 in PAL. The longest
@@ -79,9 +86,11 @@ frames are those in which the tree is drawn as lines; NTSC's refresh is
   show) and compares with the same frames on the host
   ([`humbug.py`](humbug.py)'s `Host`: the MCP's model with the 45GS02's
   part done in Python): the grid's 20,480 bytes, the particles' 2,048
-  and the frame buffer's 64,000 are the same at every stop: all eleven
-  on the R6; in Xemu, where the disk's loading takes longer than the
-  first ones, ten in PAL and nine in NTSC.
+  and the frame buffer's 64,000 are the same at every stop, and so are
+  the sound routine's counts (tings struck, crackles, how loud the fire
+  is, the script's events done, its random number): all eleven stops on
+  the R6; in Xemu, where the disk's loading takes longer than the first
+  ones, ten in PAL and nine in NTSC.
 - **The MCP never complained:** no command dropped, no bad opcode, no
   program aborted.
 - **It goes the same way whatever the dice:** from eight different seeds
@@ -92,7 +101,11 @@ frames are those in which the tree is drawn as lines; NTSC's refresh is
   version.
 - **Not done on the MEGA65:** the disk (there the files went into the
   memory over the monitor's link), a hand at the keys or a joystick, PAL.
-- **No sound.**
+- **The sound was not heard by who wrote it.** What is checked is what
+  is written to the SIDs and when. The capture card records no sound
+  from the board; `humbug.py out --preview` renders the register writes
+  on the host (`out/preview_sound.mp4`), which shows what plays when and
+  is not the SIDs' sound. How it sounds on a MEGA65 is for ears to say.
 
 ## Running it
 
@@ -101,7 +114,7 @@ python3 src/mcp/demo/humbug/run.py build     # out/humbug.d81
 python3 src/mcp/demo/humbug/run.py           # in Xemu ($XEMU: its mcp branch, f51840c8 or later), against the host
 python3 src/mcp/demo/humbug/run.py board     # the same on a MEGA65 at READY with the cell unit
 python3 src/mcp/demo/humbug/run.py show      # onto the MEGA65 and left running
-python3 src/mcp/demo/humbug/humbug.py out --preview   # the show on the host: out/preview.mp4, out/preview.png
+python3 src/mcp/demo/humbug/humbug.py out --preview   # the show on the host: out/preview.mp4, preview_sound.mp4, preview.png
 python3 src/mcp/demo/humbug/art.py out       # the pictures, enlarged: out/art.png, out/background.png
 ```
 
@@ -143,6 +156,13 @@ again; ESC or RUN/STOP leaves it.
   pixels, the frame buffer's address going along (a row is 8 bytes on, a
   column 1, or 1,593 into the next character), two or four side by side
   for thickness. 18 lines, about 1,200 pixels, 2.5 ms.
+- **The sound** is two pairs of SIDs, each pair written alike for the
+  two sides. The first pair's voices 1 and 2 are the tings (one a
+  frame, the two in turn; a voice is let go in one frame and struck in
+  the next, because a SID must see the gate at 0), its voice 3 the
+  script's. The second pair is the fire: noise held through the
+  low-pass filter, its volume the fire's loudness, and a voice of high
+  noise for the crackles. A frame costs 0.04 ms more with it.
 - **The room is a picture, not cells.** An empty cell is byte 0, and the
   DMA jobs that bring the grid to the screen leave 0 out, so the room
   copied in before shows through. The bytes no cell can have (an empty

@@ -49,6 +49,16 @@
 ;   $0365-$0366  the show's frame
 ;   $0368-$0369  the blocks the last CSTEP changed
 ;   $036A        the frame buffer drawn last: 0 or 1
+;   $0370-$0371  the sound: tings struck so far; $0372-$0373 crackles;
+;                $0374 how loud the fire is, 0 to 15; $0375-$0376 the
+;                script's events done; $0377 the random number
+;
+; Sound: two pairs of SIDs, each pair written alike. The first pair's
+; voices 1 and 2 ring when an ornament lands (one that fell and now does
+; not: its note by its colour); its voice 3 does what the script says at
+; each frame: the creature's steps, the kick, its laugh, the tree's
+; creaking and its crash. The second pair is the fire: a roar as loud as
+; the cells are busy (CCHANGED), and crackles the more often the louder.
 
 !cpu m65
 !source "mcp.inc"
@@ -67,6 +77,15 @@ STOPPED = $0362
 SHOWT   = $0365
 CHANGED = $0368
 DRAWN   = $036a
+TINGS   = $0370
+CRACKS  = $0372
+FIREL   = $0374
+EVENTS  = $0375
+RNDV    = $0377
+SID_R1  = $d400             ; the SIDs: a pair on the right, a pair on the left
+SID_R2  = $d420
+SID_L1  = $d440
+SID_L2  = $d460
 CHROUT  = $ffd2
 PARTBANK = BANKS            ; the window's 2 KB with the particles
 J_BANK  = 25                ; a job's bytes: its destination's bank,
@@ -115,6 +134,15 @@ xs      = $61               ; (2) where it starts: its column,
 ys      = $63               ;   its row
 xl      = $64               ; the column's low bits as it goes
 err     = $65
+rnd     = $66               ; the sound: a random number,
+fire    = $67               ;   how loud the fire is,
+crk     = $68               ;   a crackle is sounding,
+tv      = $69               ;   which voice rang last,
+tpend   = $6a               ; (2) a voice let go last frame, to be struck in this one,
+sp      = $6c               ; (2) the script's next event,
+thr     = $6e
+dyv     = $6f
+tdone   = $70
 
 !macro wide .op, .b1, .b2 {         ; a wide form: its two bytes
         ldz #.op * 2
@@ -249,6 +277,7 @@ go:
         lda #$ff                    ; the joystick in port 2: CIA 1's port A, read
         sta $dc00
         sta $d610                   ; (a key waiting: dropped)
+        jsr sound_init
 
         +mcp_ptr ctrl, MCP_CTRLPAGE
         +mcp_ptr vpage, MCP
@@ -340,6 +369,7 @@ frame_loop:
 
         jsr picture                 ; the cells over the room
         jsr pixels                  ; where the particles are
+        jsr sound
         jsr pictures                ; the creature, the candle, the ornaments, the star, the banner
         jsr read_clock              ; the frame's work: the longest so far?
         stx t0+2
@@ -1222,7 +1252,267 @@ input:  ldy #8                      ; the keys typed since the last frame
         sta reset_req
 +       rts
 
-leave:  +show_leave
+leave:  lda #0                      ; (quiet)
+        sta SID_R1 + $18
+        sta SID_L1 + $18
+        sta SID_R2 + $18
+        sta SID_L2 + $18
+        +show_leave
+
+; ------------------------------------------------------------ the sound
+
+sound_init:
+        ldx #0
+-       ldy sid1_set,x
+        lda sid1_set+1,x
+        sta SID_R1,y
+        sta SID_L1,y
+        inx
+        inx
+        cpx #sid1_end - sid1_set
+        bne -
+        ldx #0
+-       ldy sid2_set,x
+        lda sid2_set+1,x
+        sta SID_R2,y
+        sta SID_L2,y
+        inx
+        inx
+        cpx #sid2_end - sid2_set
+        bne -
+        lda #1
+        sta rnd
+        lda #0
+        sta fire
+        sta crk
+        sta tv
+        sta tpend
+        sta tpend+1
+        lda #<SCRIPT
+        sta sp
+        lda #>SCRIPT
+        sta sp+1
+        rts
+sid1_set: !byte $18, $00            ; quiet while it is set up
+        !byte $05, $08, $06, $08    ; voices 1 and 2, the tings: struck, dying away
+        !byte $0c, $08, $0d, $08
+        !byte $10, $00, $11, $04    ; voice 3: its pulse a quarter wide, for the laugh's vowel
+        !byte $04, $00, $0b, $00, $12, $00
+        !byte $17, $00, $18, $0f    ; no filter
+sid1_end:
+sid2_set: !byte $18, $00
+        !byte $00, $00, $01, $c0    ; voice 1, the crackle: noise, high, gone at once
+        !byte $05, $01, $06, $00
+        !byte $07, $00, $08, $05    ; voice 2, the fire's roar: noise, low, held, through
+        !byte $0c, $a0, $0d, $c8    ;   the low-pass filter
+        !byte $15, $00, $16, $18, $17, $02
+        !byte $04, $80, $0b, $81, $12, $00
+        !byte $18, $10              ; (its loudness: every frame)
+sid2_end:
+
+; a random number in A: the same ones every time
+random: lda rnd
+        asl
+        bcc +
+        eor #$1d
++       sta rnd
+        rts
+
+; once a frame, after the MCP's steps and with the particles' pixels read
+sound:  lda CHANGED+1               ; the fire: a step a frame toward (CCHANGED - FIRE_FROM) / 16, 0 to 15
+        cmp #2
+        bcs .s_max
+        sec
+        lda CHANGED
+        sbc #FIRE_FROM
+        sta t0+2
+        lda CHANGED+1
+        sbc #0
+        bcc .s_zero
+        bne .s_max
+        lda t0+2
+        lsr
+        lsr
+        lsr
+        lsr
+        bra .s_have
+.s_max  lda #15
+        bra .s_have
+.s_zero lda #0
+.s_have cmp fire
+        beq .s_same
+        bcc +
+        inc fire
+        bra .s_same
++       dec fire
+.s_same lda fire
+        sta FIREL
+        ora #$10                    ; (the low-pass filter on)
+        sta SID_R2 + $18
+        sta SID_L2 + $18
+        lda crk                     ; a crackle: let go a frame after it began; a new one the more often
+        beq +                       ;   the louder the fire
+        lda #$80
+        sta SID_R2 + $04
+        sta SID_L2 + $04
+        lda #0
+        sta crk
+        bra .s_ting
++       lda fire
+        asl
+        asl
+        asl
+        sta thr
+        jsr random
+        cmp thr
+        bcs .s_ting
+        jsr random
+        ora #$60
+        sta SID_R2 + $01
+        sta SID_L2 + $01
+        lda #$81
+        sta SID_R2 + $04
+        sta SID_L2 + $04
+        sta crk
+        inc CRACKS
+        bne .s_ting
+        inc CRACKS+1
+.s_ting lda tpend                   ; the tings: a voice let go in the last frame is struck now (a note
+        beq +                       ;   begins when its gate goes from 0 to 1, and the SID must see the 0)
+        lda #$11
+        sta SID_R1 + $04
+        sta SID_L1 + $04
+        lda #0
+        sta tpend
++       lda tpend+1
+        beq +
+        lda #$11
+        sta SID_R1 + $0b
+        sta SID_L1 + $0b
+        lda #0
+        sta tpend+1
++       lda #0
+        sta tdone
+        lda t
+        ora t+1
+        bne .s_look
+        ldx #NTING - 1              ; a show's first frame: where they are, and they stand still
+-       lda PIXY,x
+        sta PREVY,x
+        lda #0
+        sta PREVDY,x
+        dex
+        bpl -
+        lda #<SCRIPT                ; and the script from its start, its voice let go
+        sta sp
+        lda #>SCRIPT
+        sta sp+1
+        lda #0
+        sta SID_R1 + $12
+        sta SID_L1 + $12
+        bra .s_scr
+.s_look ldx #0                      ; an ornament that fell two rows or more and now does not: a ting,
+-       sec                         ;   one a frame
+        lda PIXY,x
+        sbc PREVY,x
+        sta dyv
+        lda tdone
+        bne .s_no
+        lda PREVDY,x
+        bmi .s_no
+        cmp #2
+        bcc .s_no
+        lda dyv
+        beq +
+        bpl .s_no
++       jsr ting
+.s_no   lda dyv
+        sta PREVDY,x
+        lda PIXY,x
+        sta PREVY,x
+        inx
+        cpx #NTING
+        bne -
+.s_scr  ldy #0                      ; the script: every event of this frame into voice 3
+        lda (sp),y
+        cmp t
+        bne .s_out
+        iny
+        lda (sp),y
+        cmp t+1
+        bne .s_out
+        iny
+        lda (sp),y
+        sta SID_R1 + $0e
+        sta SID_L1 + $0e
+        iny
+        lda (sp),y
+        sta SID_R1 + $0f
+        sta SID_L1 + $0f
+        iny
+        lda (sp),y
+        pha
+        iny
+        lda (sp),y
+        sta SID_R1 + $13
+        sta SID_L1 + $13
+        iny
+        lda (sp),y
+        sta SID_R1 + $14
+        sta SID_L1 + $14
+        pla                         ; (its control last: the gate)
+        sta SID_R1 + $12
+        sta SID_L1 + $12
+        inc EVENTS
+        bne +
+        inc EVENTS+1
++       clc
+        lda sp
+        adc #7
+        sta sp
+        bcc .s_scr
+        inc sp+1
+        bra .s_scr
+.s_out  lda rnd
+        sta RNDV
+        rts
+
+; ornament X rings: the voice that did not ring last is given its note and
+; let go, to be struck in the next frame. Keeps X
+ting:   lda #1
+        sta tdone
+        inc TINGS
+        bne +
+        inc TINGS+1
++       ldy TINGNOTE,x
+        lda tv
+        eor #1
+        sta tv
+        beq +
+        lda TINGF_LO,y              ; voice 2
+        sta SID_R1 + $07
+        sta SID_L1 + $07
+        lda TINGF_HI,y
+        sta SID_R1 + $08
+        sta SID_L1 + $08
+        lda #$10
+        sta SID_R1 + $0b
+        sta SID_L1 + $0b
+        lda #1
+        sta tpend+1
+        rts
++       lda TINGF_LO,y              ; voice 1
+        sta SID_R1
+        sta SID_L1
+        lda TINGF_HI,y
+        sta SID_R1 + $01
+        sta SID_L1 + $01
+        lda #$10
+        sta SID_R1 + $04
+        sta SID_L1 + $04
+        lda #1
+        sta tpend
+        rts
 
 ; the CIA's clock (timer A, counting down) into X (low) and Y (high)
 read_clock:
@@ -1258,6 +1548,11 @@ SPR_LAST_HI: +spr_last_hi
 PIXX:   !fill NPART
 PIXXH:  !fill NPART
 PIXY:   !fill NPART
+PREVY:  !fill NTING                 ; the sound: where each ornament was a frame ago,
+PREVDY: !fill NTING                 ;   and how many rows it had come down in that frame
+TINGNOTE: +ting_note
+TINGF_LO: +ting_lo
+TINGF_HI: +ting_hi
 COLBASE:
 !for .c, 0, 39 {
         !word .c * 1600
@@ -1331,6 +1626,7 @@ program:  !binary "humbug_prog.bin"
 lists:    !binary "humbug_lists.bin"
 WOODLIST: !binary "humbug_wood.bin"     ; the tree's wood: column and row of each cell
 WOODEND:
+SCRIPT:   !binary "humbug_script.bin"   ; voice 3: frame, frequency, control, AD, SR; $FFFF ends it
 STICKS:   !binary "humbug_sticks.bin"   ; three tables of 1,024: the star's, the candle's, the canes'
 records:  !binary "humbug_recs.bin"
 palette:  !binary "humbug_pal.bin"

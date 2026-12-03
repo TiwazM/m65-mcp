@@ -161,13 +161,19 @@ def compare(hb, shots):
         dp = sum(x != y for x, y in zip(got[cut:], want[cut:]))
         df = sum(x != y for x, y in zip(fb_got, fb_want))
         ok = shown == host.t
-        bad += bool(d or dp or df or not ok)
+        snd = (peek(0x370) | peek(0x371) << 8, peek(0x372) | peek(0x373) << 8, peek(0x374), peek(0x375) | peek(0x376) << 8,
+               peek(0x377))
+        hs = host.sound
+        snd_want = (hs.tings, hs.cracks, hs.fire, hs.events, hs.rnd)
+        bad += bool(d or dp or df or not ok or snd != snd_want)
         g = host.grid() & 7
         say = lambda n: "the same" if not n else f"{n} BYTES DIFFER"
         print(f"after {at} frames (the show's frame {shown}" + ("" if ok else f", NOT {host.t}") + f"): the grid {say(d)}; "
               f"the particles {say(dp)}; the frame buffer {say(df)}; needles {int((g == hb.NEEDLE).sum())}, "
               f"wood {int((g == hb.WOOD).sum())}, glowing {int((g == hb.HOT).sum())}, fire {int((g == hb.FIRE).sum())}, "
-              f"smoke {int((g == hb.SMOKE).sum())}, ash {int((g == hb.ASH).sum())}")
+              f"smoke {int((g == hb.SMOKE).sum())}, ash {int((g == hb.ASH).sum())}; the sound "
+              + (f"the same ({snd[0]} tings, {snd[1]} crackles, the fire at {snd[2]}, {snd[3]} events)" if snd == snd_want
+                 else f"DIFFERS: {snd}, the host {snd_want}"))
         if d or dp or df:
             for name, a, b in (("state", got, want), ("fb", fb_got, fb_want)):
                 open(os.path.join(OUT, f"bad_{at}_{name}_there.bin"), "wb").write(a)
