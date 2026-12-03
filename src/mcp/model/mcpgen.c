@@ -172,7 +172,7 @@ static int cell_wide(int *regs, int *r2)
         *r2 = 1 + (int)R(4);
         break;
     case MCPW_CSET: {
-        int d = R(12) ? (int)R(5) : (int)R(16), n = (int)R(4096);
+        int d = R(12) ? (int)R(5) : R(2) ? 5 : (int)R(16), n = (int)R(4096);   /* (register 5: the first there is not) */
         if (d <= MCPC_PAIRS) n = 1 + (int)R(6);
         else if (d == MCPC_STRIDE) n = 6 + (int)R(7);
         *regs = d << 4 | n >> 8;
@@ -181,7 +181,7 @@ static int cell_wide(int *regs, int *r2)
     }
     default:                                              /* CIN, COUT: any register, mostly a pointer and a part there are */
         *regs = (int)(R(16) << 4 | (R(12) ? 1 + R(4) : R(16)));
-        *r2 = (int)(R(16) << 4 | (R(12) ? R(3) : R(16)));
+        *r2 = (int)(R(16) << 4 | (R(12) ? R(3) : R(2) ? 3 : R(16)));          /* (part 3: likewise) */
         break;
     }
     return op;
@@ -424,10 +424,32 @@ static void load_program(void)
     int swapped = -1;                                     /* (the regs of an FXCHG just loaded) */
     int newptr = 0, compared = 0;                         /* (stage 6: a pointer just written; an FCMP just loaded) */
     int celled = 0, cellregs = 0, cellr2 = 0;             /* (stage 7: a CSTEP, CIN or COUT just loaded) */
+    int stored = 0, cin_then = 0;                         /* (a store through a pointer; a CIN two commands back) */
+    int slowptr = 0;
     for (int i = 0; i < len; i++) {
         uint8_t b[6];
         cur_entry = at + i;
         int n = cmd_bytes(b, 1);
+        if (stage >= 7 && cin_then) {                     /* (stage 7: two commands after a CIN, an EIN: its read goes */
+            b[0] = 0x90; b[1] = MCPW_EIN;                 /*  out in the clock the CIN's does, unless it waits) */
+            b[2] = (uint8_t)(((cin_then + R(15)) & 15) << 4 | R(2));
+            b[3] = (uint8_t)(R(16) << 4 | R(4));
+            n = 4;
+            cin_then = 0;
+            goto made;
+        }
+        if (stage >= 7 && celled == MCPW_CIN && R(3) == 0) {      /* (between them a command that takes a clock) */
+            b[0] = 0x90; b[1] = MCPW_PCNT; b[2] = (uint8_t)(R(4) << 4); b[3] = (uint8_t)(1 + R(6));
+            n = 4;
+            cin_then = 1 + (cellregs >> 4);
+            goto made;
+        }
+        if (stage >= 7 && stored && R(2)) {               /* (and right after a store through a pointer, a step of */
+            b[0] = 0x90; b[1] = MCPW_CSTEP;               /*  its region: the store is in it) */
+            b[2] = (uint8_t)(stored << 4 | (int)R(4)); b[3] = (uint8_t)(1 + R(2));
+            n = 4;
+            goto made;
+        }
         if (stage >= 3 && swapped >= 0 && R(2)) {         /* (stage 3: right after an FXCHG, a read of */
             b[0] = (uint8_t)(R(2) ? MCP_FADD : MCP_FMOVE);  /*  what it swapped, in the clock it lands) */
             b[1] = (uint8_t)(R(2) ? swapped : (swapped >> 4 | (swapped & 15) << 4));
@@ -440,7 +462,7 @@ static void load_program(void)
             b[3] = (uint8_t)(b[1] == MCPW_VOUT ? R(8) << 5 | (uint32_t)newptr
                              : R(4) << 4 | R(4) << 2 | (uint32_t)(newptr - 1));
             if (b[1] == MCPW_VOUT) b[2] = (uint8_t)(R(2) << 4 | R(16));     /* (FP32 or its top half) */
-            if (stage >= 7 && R(2)) {                     /* (stage 7: or a step of its region, or a cell of it) */
+            if (stage >= 7 && (R(2) || slowptr)) {        /* (stage 7: or a step of its region, or a cell of it) */
                 b[1] = (uint8_t)(MCPW_CSTEP + (R(3) ? 2 + R(2) : 0));
                 b[2] = (uint8_t)(b[1] == MCPW_CSTEP ? (uint32_t)newptr << 4 | R(4) : R(16) << 4 | (uint32_t)newptr);
                 b[3] = (uint8_t)(b[1] == MCPW_CSTEP ? 1 + R(3) : R(16) << 4 | R(3));
@@ -461,11 +483,18 @@ static void load_program(void)
             b[0] = 0x90; b[1] = MCPW_PJUMP; b[2] = (uint8_t)((1u << R(3)) << 4 | (uint32_t)e >> 8); b[3] = (uint8_t)e;
             n = 4;
         }
+    made:
+        stored = 0;
+        if (n == 4 && b[0] == 0x90 && b[1] == MCPW_EOUT) stored = 1 + (b[3] & 3);
+        if (n == 4 && b[0] == 0x90 && b[1] == MCPW_VOUT && (b[3] & 15) >= 1 && (b[3] & 15) <= 4) stored = b[3] & 15;
         newptr = 0;
         celled = n == 4 && b[0] == 0x90 && b[1] >= MCPW_CSTEP && b[1] <= MCPW_COUT && b[1] != MCPW_CSET ? b[1] : 0;
         cellregs = b[2]; cellr2 = b[3];
-        if (n == 4 && b[0] == 0x90 && (b[1] == MCPW_PGET || b[1] == MCPW_PIDX) && b[2] >> 4 >= 1 && b[2] >> 4 <= 4)
+        slowptr = 0;
+        if (n == 4 && b[0] == 0x90 && (b[1] == MCPW_PGET || b[1] == MCPW_PIDX) && b[2] >> 4 >= 1 && b[2] >> 4 <= 4) {
             newptr = b[2] >> 4;
+            slowptr = stage >= 7 && R(2);                 /* (its value is some clocks away) */
+        }
         if (n == 6 && b[0] == 0x80 + MCPM_PSET && b[1] >> 4)
             for (int k = 0; k < 4; k++)
                 if (b[1] >> (4 + k) & 1) newptr = k + 1;
@@ -738,7 +767,15 @@ int main(int argc, char **argv)
             if (R(4) == 0) {
                 int part = 1 + (int)R(3);
                 for (int j = 0; j < part; j++) { W(0x24 + j, regs); mcp_vreg_write(&m, 0x24 + j, (uint8_t)regs); }
-                if (R(2)) ctptr((int)R(32768));           /* (CTPTR written: the next entry starts anew) */
+                const int how = (int)R(4);                /* (CTPTR written, or a byte of it: the next entry starts anew) */
+                if (how < 2) {                            /* (then an entry at once, and read back) */
+                    W(0x20 + how, regs); mcp_vreg_write(&m, 0x20 + how, (uint8_t)regs);
+                    const int here = m.ctptr;
+                    reg32(0x24, cell_entry());
+                    ctptr(here);
+                    for (int j = 0; j < 4; j++) Rd(0x24 + j, mcp_vreg_read(&m, 0x24 + j));
+                }
+                else if (how == 2) ctptr((int)R(32768));
                 else for (int j = part; j < 4; j++) { W(0x24 + j, regs ^ j); mcp_vreg_write(&m, 0x24 + j, (uint8_t)(regs ^ j)); }
             }
         } else if (k < 152) {                             /* (stage 7) a material's record, or a byte of one */

@@ -7,7 +7,7 @@ compares every byte with the model's, and reports the clocks of each timed
 stretch, which are set beside the model's.
 
     python3 simcheck.py             all of it (some minutes)
-    python3 simcheck.py passes      one kind only: passes, frame, smoke
+    python3 simcheck.py passes      one kind only: passes, frame, smoke, cells, reset
 """
 import os, re, subprocess, sys
 from stage0 import *
@@ -39,6 +39,17 @@ class BusUnit(Unit):
 
     def W(self, a, v):
         self.lines.append("W %03X %02X" % (a, v & 255))
+
+    def reg32(self, off, v):             # (the cell page: the table's entries, the records, the generator)
+        super().reg32(off, v)
+        for i in range(4):
+            self.W(off + i, v >> (8 * i))
+
+    def table(self, entries, at=0):
+        self.lines.append("I")
+        self.W(0x20, at & 255)
+        self.W(0x21, at >> 8)
+        super().table(entries, at)
 
     def load(self, prog):
         start = self.at
@@ -124,7 +135,7 @@ class BusUnit(Unit):
         with open(script, "w") as f:
             f.write("\n".join(self.lines) + "\n")
         for args in (["-a", os.path.join(VHDL, "mcp_ram.vhdl"), os.path.join(VHDL, "mcp_sram.vhdl"),
-                      os.path.join(VHDL, "mcp_fpu.vhdl"), os.path.join(VHDL, "mcp.vhdl"), os.path.join(SIM, "tb_mcp.vhdl")],
+                      os.path.join(VHDL, "mcp_cell.vhdl"), os.path.join(VHDL, "mcp_fpu.vhdl"), os.path.join(VHDL, "mcp.vhdl"), os.path.join(SIM, "tb_mcp.vhdl")],
                      ["-e", "tb_mcp", "-gSCRIPT=" + script, "-gFASTBUS=1"]):
             subprocess.run(["nvc", "--std=2008"] + args, cwd=work, check=True, capture_output=True)
         r = subprocess.run(["nvc", "--std=2008", "-r", "tb_mcp", "--exit-severity=failure", "--ieee-warnings=off"],
@@ -253,7 +264,81 @@ def smoke_steps():
     return u.run("smoke")
 
 
+def cells():
+    """cellworld.py's materials and its particles on 160 x 100 cells: a fire in the oil beside
+    wood, sand, water; particles of the three kinds dropped a little above the floor and the
+    pool, so that they land. Twelve frames: two steps of the cells, two of every particle."""
+    import cellworld as CW
+    import cellunit as C
+    u = BusUnit(17)
+    CW.setup(u)
+    rng = np.random.default_rng(5)
+    g = CW.grid(u)
+    for sl in (np.s_[0], np.s_[-1], np.s_[:, 0], np.s_[:, -1]):
+        CW.fill(g, sl, C.STONE, rng=rng)
+    CW.fill(g, np.s_[92:99, 60:159], C.OIL, rng=rng)
+    CW.fill(g, np.s_[70:99, 110:113], C.WOOD, CW.FUEL)
+    CW.fill(g, np.s_[91:93, 100:110], C.FIRE, CW.LIFE)
+    CW.fill(g, np.s_[60:70, 20:50], C.SAND, rng=rng)
+    CW.fill(g, np.s_[40:60, 30:44], C.WATER, 0)
+    CW.fill(g, np.s_[80, 10:56], C.STONE, rng=rng)
+    kinds = (C.SAND | 9 << 3, C.FIRE | CW.LIFE << 3, C.WATER)
+    n = 24
+    rec = u.words(4 * CW.PARTS, 8 * n).reshape(n, 8)
+    for i in range(n):
+        x0, y0 = float(rng.uniform(4, 150)), float(rng.uniform(84, 96))
+        rec[i] = (x0, y0, rng.uniform(-0.6, 0.6), rng.uniform(-0.3, 0.6), x0, y0 - 20, 0.0, kinds[i % 3])
+    prog = u.load(CW.p_particles())
+    u.cmd(pcnt(0, n))
+    for f in range(12):
+        u.time("cells, two steps", CW.cstep(3, 2, 0), n=2)
+        u.time("particles, two steps of each", prun(prog, 2), n=2 * n)
+    landed = int((rec[:, CW.Y] < 80).sum())
+    assert landed >= 6, "only %d particles landed" % landed
+    u.check(4 * CW.GRID, CW.W * CW.H)
+    u.check(4 * CW.PARTS, 32 * n)
+    for a in (0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D):               # the generator, CCHANGED
+        u.lines.append("R %03X %02X" % (a, u.cell(a)))
+    u.lines.append("R 106 %02X" % u.k.k_mcond())
+    return u.run("cells")
+
+
+def reset():
+    """MRESET while a CSTEP runs (the random scripts wait before every MRESET, so they never do this).
+    256 steps of 160 x 100 cells are begun and MRESET is written at once: the unit must be idle, the
+    cell unit's registers as MRESET leaves them, the table and the records kept, and a CSTEP of
+    another region after it right. (The region that was being stepped is left partly stepped: not read.)"""
+    import cellworld as CW
+    import cellunit as C
+    u = BusUnit(17)
+    CW.setup(u)
+    rng = np.random.default_rng(9)
+    CW.fill(CW.grid(u), np.s_[:, :], C.SAND, rng=rng)
+    u.sync()
+    u.lines.append("I")
+    for b in stream(CW.cstep(3, 256, 0)):                          # (to the bench only: the model can't stop half way)
+        u.W(0x120, b)
+    for a in (0x00E, 0x00E, 0x00E):                                # (a few clocks into it)
+        u.W(a, 0)
+    u.W(0x107, 0)
+    u.k.k_reset(17)
+    u.lines.append("I")
+    for a in list(range(0x28, 0x2E)) + list(range(0x30, 0x3A)) + list(range(0x40, 0x60)) + [0x10, 0x11, 0x18, 0x19]:
+        u.lines.append("R %03X %02X" % (a, u.cell(a)))
+    u.lines += ["R 100 %02X" % u.k.k_status(), "R 106 %02X" % u.k.k_mcond()]
+    at, words, pairs, stride = 20000, 6, 5, 8
+    cells = u.smem[4 * at:4 * at + 2 * pairs * 4 * stride].reshape(2 * pairs, 4 * stride)
+    cells[:, :4 * words] = rng.choice([C.EMPTY, C.SAND, C.WATER, C.OIL, C.WOOD, C.FIRE, C.SMOKE], cells[:, :4 * words].shape) \
+        | rng.integers(0, 32, cells[:, :4 * words].shape) << 3
+    u.cmd(pset(2, at), cset(CWORDS, words), cset(CPAIRS, pairs), cset(CSTRIDE, stride), csel(COIN, COIN, RARE), crate(0, 0, 3))
+    u.time("after MRESET: 9 steps", cstep(2, 9, 1), n=9)
+    u.check(4 * at, cells.size)
+    for a in range(0x28, 0x2E):
+        u.lines.append("R %03X %02X" % (a, u.cell(a)))
+    return u.run("reset")
+
+
 if __name__ == "__main__":
-    kinds = dict(passes=passes, frame=frame, smoke=smoke_steps)
+    kinds = dict(passes=passes, frame=frame, smoke=smoke_steps, cells=cells, reset=reset)
     ok = all([kinds[k]() for k in (sys.argv[1:] or kinds)])
     sys.exit(0 if ok else 1)

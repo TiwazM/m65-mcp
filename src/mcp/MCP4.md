@@ -9,8 +9,9 @@
 > [`REFERENCE.md`](REFERENCE.md) has it as section 15, and Xemu's unit
 > does it clock for clock. Two programs run on it on the MEGA65:
 > [PARTICLES](demo/particles/README.md) and [SMOKE](demo/smoke/README.md).
-> **The cell unit is specified and in the model** ("Stage 3"), and not
-> built.
+> **The cell unit is specified, in the model and in VHDL** ("Stage 3"),
+> checked in simulation, in a core that meets timing, and on a MEGA65
+> R6.
 
 Specification, 2026-12-02, on Tiwaz's question whether MCP-4 could be a 2D
 physics accelerator, for rigid and soft bodies, with this list:
@@ -42,7 +43,7 @@ physics accelerator, for rigid and soft bodies, with this list:
 - **On the MEGA65 it holds:** PARTICLES (255 particles, the 45GS02
   finding the pairs in 3.7 ms) at 50 or 60 frames a second, SMOKE at
   64 x 64 a step every second frame, both byte for byte the host's run.
-- **The cell unit is specified and in the model** ("Stage 3"): a byte a
+- **The cell unit is specified, in the model and in VHDL** ("Stage 3"): a byte a
   cell in the state memory, three bits its material and five the grain's
   own, a table of 32,768 rules that software loads, 0.2 ms a step for
   160 x 100. On the model fire climbs wood, and particles fall into the
@@ -591,21 +592,24 @@ The v1.2 core's sources with stage 1 in them (`20261202.20`, Vivado
 - **Not done on the board:** the smoke (workload 3), the planted bugs
   (simulation's business), PAL.
 
-## Stage 3: the cell unit, specified and in the model
+## Stage 3: the cell unit, specified, in the model and in VHDL
 
 Specified on 2026-12-03 and decided the same day. **It is in the model
-(its stage 7) and nowhere else:** no VHDL, no core, not in Xemu, not in
-the reference. [`mcp4/cellunit.py`](mcp4/cellunit.py) is its definition
-on the host, bit for bit, and the tools to write a table;
-`model/mcp_model.c` has the same in C with the commands and registers.
-Its clocks are counted from the memory's accesses; the VHDL will replace
-them. The opcodes and offsets are free ones and can still move.
+(its stage 7) and in VHDL** (`../vhdl/mcp_cell.vhdl`, and its commands in
+`mcp.vhdl`), the two set against each other in simulation, **in an R6
+core that meets timing, and on a MEGA65 R6 it does what the model does**
+("In VHDL", "On the board"). It is not in Xemu or in the reference, and
+no core for a flash slot has it.
+[`mcp4/cellunit.py`](mcp4/cellunit.py) is its definition on the host, bit
+for bit, and the tools to write a table; `model/mcp_model.c` has the same
+in C with the commands and registers. The opcodes and offsets are free
+ones and can still move.
 
 **Decided (Tiwaz, 2026-12-03):**
 
 | | |
 |---|---|
-| A cell's upper five bits | **travel with the grain,** and rules can set and change them: a grain's own shade, a fire's life, a smoke's thickness, warmth. Four block RAMs more for it |
+| A cell's upper five bits | **travel with the grain,** and rules can set and change them: a grain's own shade, a fire's life, a smoke's thickness, warmth. Four block RAMs more were reckoned for it; the build takes six ("In VHDL") |
 | Materials | **eight.** The table stays programmable and no larger than it must be |
 | CIN and COUT | **from the beginning:** particles, soft bodies and cells acting on each other is what this is for |
 | The rest | the liquids' own passes, regions, the generator that repeats, the count of changed blocks: kept. **Generic and programmable,** not a falling-sand game in hardware |
@@ -648,7 +652,7 @@ are for is the table and eight records, which software loads.
 
 ### The table
 
-32,768 entries of 18 bits, in 16 block RAMs of its own. The address:
+32,768 entries of 18 bits, in 18 block RAMs of its own. The address:
 
 | Bits | |
 |---|---|
@@ -776,8 +780,9 @@ water levels" below uses it.
 - **CSTEP waits** until nothing is on its way any more (as MLOAD does),
   and nothing else is issued until its last step is done. It is one
   command to MPLIMIT.
-- **MPABORT** takes effect between two steps; **MRESET** at once, and
-  then the region is partly stepped: every block the old one or the new.
+- **MPABORT** takes effect after the CSTEP that is running; **MRESET** at
+  once, and then the region is partly stepped: every block the old one
+  or the new.
 - A pointer number of 0 or above 4, a CSET to a register above 4, a
   fourth field of 3 or more in CIN and COUT: a reserved command.
 - **CIN and COUT are why the cells are in the state memory:** a particle
@@ -800,25 +805,27 @@ The cell page, `$020-$05F`, which is reserved now:
 
 ### Timing
 
-Counted, not measured. The unit reads a word of each of a pair's two
-lines and writes both back: four accesses of the memory's one port for
-two blocks, whichever the cut. The table's entry and the records add
-stages to the way through, not clocks to a block.
+The VHDL's, measured in simulation. The unit reads a word of each of a
+pair's two lines and writes both back: four accesses of the memory's one
+port for two blocks, whichever the cut, the next words' reads going out
+while the last words' blocks are on their way. The table's entry and the
+records are stages on that way, not clocks to a block.
 
 | | Clocks |
 |---|---|
-| a step, cut 0 | CWORDS x CPAIRS x 4, and a few to start and end (6 assumed) |
-| a step, cut 1 | CWORDS x (CPAIRS - 1) x 4, and the same few |
+| a CSTEP | 3, and its steps |
+| a step, cut 0 | CWORDS x CPAIRS x 4 + 17 (to start, and for what is on its way to be written) |
+| a step, cut 1 | CWORDS x (CPAIRS - 1) x 4 + 17; of one pair of lines, which has no block: 4 |
 | CSET | 1 |
-| CIN | the converter for the place, then a load: ready after 6 (assumed) |
-| COUT, the whole byte | as a store |
-| COUT, a part of it | a load and a store |
+| CIN | ready after 6: the converter for the place, then a load |
+| COUT, the whole byte | 4, and it holds the unit that long |
+| COUT, a part of it | 6: the byte is read first |
 
 | | A step | Steps in a 60th of a second | The grid |
 |---|---|---|---|
-| 160 x 100 | 0.196 ms | 85 | 16 KB by rows, 20 KB by columns |
-| 320 x 200 | 0.786 ms | 21 | 64 KB by rows |
-| 256 x 256 | 0.806 ms | 20 | 64 KB either way |
+| 160 x 100 | 7,937 clocks, 0.196 ms | 85 | 16 KB by rows, 20 KB by columns |
+| 320 x 200 | 31,857 clocks, 0.787 ms | 21 | 64 KB by rows |
+| 256 x 256 | 32,657 clocks, 0.806 ms | 20 | 64 KB either way |
 
 **One port, to begin with.** The memory's second port is the window's;
 with it for the reads a step would take half the time, and a window read
@@ -855,14 +862,103 @@ for.
 - **Planted bugs** (`python3 -I mcp4/cellbugs.py`): 58 ways of getting
   the unit wrong, each put into the model in turn; a script from the
   wrong model must differ from the right one's. All 58 are told by
-  eight scripts of 20,000 commands, 56 of them by every one; three
-  scripts of 4,000, the size a board run has, tell 56. The first run
+  every one of eight scripts of 20,000 commands. The first run
   let four through:
   two were no bugs (the changed text did the same), one needed a
   register at 0, and one needed more changed blocks than a count of 24
   bits could ever be given in a test. CCHANGED is 16 bits since, and
   the scripts fill it. COUT's flags got a place of their own too: among
   other commands' flags they were told by three scripts of eight.
+
+### In VHDL
+
+`../vhdl/mcp_cell.vhdl` is the unit: the table (a block RAM of 32,768 x
+18), the records, the generator, CSET's registers, the cell page, and
+the walk. While a CSTEP runs it has the state memory's port and
+`mcp.vhdl` issues nothing. CIN goes through the converter and the load
+path's memory port; COUT holds the unit for its few clocks, so nothing
+can come between its read and its write.
+
+- **Random scripts in nvc** (`MCP_STAGE=7 sim/run.sh`): twelve scripts
+  of 20,000 commands, four of them at the DMA's bus rate: 2.8 million
+  reads, every one the model's.
+- **The workloads' cells and particles** (`python3 mcp4/simcheck.py
+  cells`): fire in oil beside wood, sand, water, 24 particles that land;
+  twelve frames. 16,775 bytes of state the model's, and the clocks:
+
+  | | The model | The VHDL |
+  |---|---|---|
+  | the cells, two steps | 15,877 | 15,879 |
+  | 24 particles, two steps of each | 2,645 to 2,827 | 2,649 to 2,829 |
+
+  (The bench reads the clock between bus accesses: two or three clocks
+  of grain.)
+- **MRESET while a CSTEP runs** (`simcheck.py reset`), which the random
+  scripts never do: the unit is idle at once, the registers are as
+  MRESET leaves them, the table and the records are kept, and a CSTEP
+  of another region afterwards is right.
+- **Bugs planted in the VHDL** (`python3 -I mcp4/cellbugs_vhdl.py`): 58
+  ways of getting it wrong, in `mcp_cell.vhdl` and in the commands in
+  `mcp.vhdl`, each in turn; a script must fail. Three scripts of 8,000
+  commands tell 57 of them, 53 by every script; the last (MRESET that
+  leaves a CSTEP running) is told by `simcheck.py reset`. The first run
+  let seven through, and they showed what the scripts never did: an EIN
+  two commands after a CIN, a CSTEP right after a store into its region,
+  one byte of CTPTR written between an entry's bytes, the reserved
+  encodings next to the valid ones, MRESET in a CSTEP. The generator
+  does them now, but for the last, which has its own test.
+- **The core's build** (2026-12-03, `20261203.12`: the v1.2 core's
+  sources with MCP-4's stage 1 and the cell unit, for JTAG):
+
+  | | With the cell unit | Stage 1 alone |
+  |---|---|---|
+  | the design's worst slack | +0.046 ns (clock163, the SDRAM controller's) | +0.206 ns |
+  | the CPU's and the MCP's clock | +0.340 ns | +0.856 ns |
+  | failing paths | none | none |
+  | inside the MCP | +4.47 ns | +5.86 ns |
+  | out of the cell unit, into it | +9.80 ns, +9.48 ns | |
+  | the MCP | 16,407 LUTs, 5,677 flip-flops, 55 RAMB36 | 15,161, 4,609, 37 |
+  | the chip | 93,050 LUTs (69.1%), 228.5 block RAM tiles (62.6%) | 91,527 (68.4%), 210.5 (57.7%) |
+
+  The cell unit is 1,103 LUTs, 892 flip-flops and **18 RAMB36, not the
+  16 reckoned:** Vivado gives the table one block RAM a bit (32K x 1,
+  eighteen of them), as it does the state memory's lanes, with nothing
+  to select among them. Sixteen would take the block RAMs' 9-bit shape
+  and a selection among eight on the way out. The unit's own paths have
+  over 9 ns to spare. The design's margins are smaller than stage 1's
+  build had; they are the SDRAM controller's and the CPU's as before,
+  and they move from build to build.
+### On the board
+
+2026-12-03, a MEGA65 R6, the trial core `20261203.12` loaded over JTAG
+(NTSC):
+
+- **Random scripts** (`demo/build.sh` with `MCP_STAGE=7`,
+  `demo/hwtest.sh`): three scripts of 3,000 commands, each on the core
+  loaded afresh: 31,431, 30,090 and 33,980 reads, every one the
+  model's. (More commands do not fit the player's 65,535 records.) One
+  start failed and was the test's: the typed `RUN` reached BASIC as
+  `UN`; started again on the same core, the script passed.
+- **The cells and the particles** (`simcheck.py`'s scene, played by the
+  board test): the table's 131,072 bytes put into chip RAM and copied to
+  CTDATA by a DMA job with its destination held, as a program loads it
+  (four entries read back as written); then twelve frames. All 16,776
+  reads of the state are the model's: the grid's 16,000 bytes, the 24
+  particles, the generator, CCHANGED, MCOND, MSTATUS.
+
+  | A stretch | The model, clocks | The board, clocks |
+  |---|---|---|
+  | the cells, two steps (160 x 100) | 15,877 | 15,708 to 15,748 |
+  | 24 particles, two steps of each | 2,775 to 2,827 | 2,614 to 2,653 |
+
+  The board's clocks are CIA 2's ticks (40 clocks each) less the
+  player's own time, and come out about 160 clocks short on every
+  stretch, long or short: stage 1's short stretches did the same
+  ("Stage 1", "On the board"). With that taken as the method's, both
+  rows agree to a tick.
+- **Not done on the board:** PAL, a core in a flash slot, a program of
+  the machine's own that uses the unit (the scripts and the scene are
+  played by the board test).
 
 ### At work: materials
 
@@ -887,7 +983,7 @@ two steps a frame. One table and eight records make all of it:
 
 | | |
 |---|---|
-| a frame of two steps | 15,852 clocks, 0.391 ms |
+| a frame of two steps | 15,877 clocks, 0.392 ms |
 | blocks that changed | 3.5% |
 | the burning: frames 30 to about 330 | 369 cells of wood to 100, 672 of oil to 313 |
 
@@ -913,7 +1009,7 @@ them, twice.
 | | |
 |---|---|
 | a particle's step | 55.3 clocks |
-| a frame: two steps of the cells, two of every particle | 0.391 + 0.181 = 0.572 ms |
+| a frame: two steps of the cells, two of every particle | 0.392 + 0.181 = 0.573 ms |
 | landed and started again in 1,500 frames | 2,095 times |
 
 Not in it yet: particles that push each other or are held by links while
@@ -954,17 +1050,16 @@ right quarters hold it to the same height within a cell.
 
 ### What it costs
 
-- **16 RAMB36** for the table (18 bits an entry, the block RAMs' ninth
-  bits used): the R6's part then has 226.5 of its 365 block RAM tiles in
-  use (62%; 210.5 after stage 1).
-- **Logic: a guess of 700 to 1,400 LUTs** (the walk and its two words,
-  the generator, the order's four selections, the records and four
-  counts, the changed count, CIN's and COUT's byte in the load and store
-  paths). The guess for stage 1 was 600 to 1,000 and the build said
-  2,421: this one is worth as much until a build says.
-- **The paths** are the state memory's port, registered as stage 1's
-  loads are, and the table's own output register. Nothing here is near
-  the CPU.
+As built ("In VHDL" has the table):
+
+- **18 RAMB36** for the table, two more than reckoned: the R6's part
+  has 228.5 of its 365 block RAM tiles in use (62.6%; 210.5 after
+  stage 1).
+- **Logic:** the unit 1,103 LUTs and 892 flip-flops; the MCP with it
+  1,246 LUTs and 1,068 flip-flops more than stage 1's (the commands, CIN
+  and COUT in `mcp.vhdl` are the rest). The guess was 700 to 1,400.
+- **The paths:** the unit's own have over 9 ns of the clock's 24.7 to
+  spare. Nothing of it is near the CPU.
 
 ### How it will be checked
 
@@ -974,10 +1069,10 @@ As stage 1 was, each before the next:
    model").
 2. **`mcpgen`'s scripts and the planted bugs: done** ("In the model").
    The bugs will be planted in the VHDL again.
-3. **The VHDL in nvc** against the model: the random scripts, and the
-   workloads' state and clocks.
-4. **A core, its timing and size; the board:** the scripts and the
-   workloads.
+3. **The VHDL in nvc against the model: done** ("In VHDL"): the random
+   scripts, the workloads' state and clocks, bugs planted in the VHDL.
+4. **A core, its timing and size, and the board: done** ("In VHDL",
+   "On the board").
 5. **Xemu's unit,** and the reference.
 6. **A demo on the MEGA65.**
 
@@ -1017,7 +1112,7 @@ And how it is reached:
 and cells.** It holds the smoke at 64 x 64 in FP32, or cells at
 320 x 200 with particles and a 32 x 32 smoke beside them. It is 32
 RAMB36, 24 more than the result buffer was ("The state memory" has the
-mapping). The cell unit's table will be 16 more, beside it.
+mapping). The cell unit's table is 18 more, beside it.
 
 ## Timing of the build
 
@@ -1052,8 +1147,9 @@ Checked on 2026-12-02 in the routed design of the v1.2 core
 
 - **Stage 1:** 2,421 LUTs, 267 flip-flops, 24 RAMB36 ("The core's
   build").
-- **The cell unit** (a guess, "Stage 3"): 700 to 1,400 LUTs and its
-  table of 16 RAMB36.
+- **The cell unit** ("Stage 3"): 1,103 LUTs, 892 flip-flops, and its
+  table of 18 RAMB36. The MCP with it: 16,407 LUTs, 5,677 flip-flops, 55
+  RAMB36.
 
 ## Verification
 
@@ -1087,9 +1183,9 @@ As for MCP-1 to MCP-3:
 2. **Fields: done without new hardware.** Workload 3 runs on the MEGA65
    at 64 x 64 ([`demo/smoke/`](demo/smoke/README.md)): a step is 29.7 ms
    there against the model's 29.6, every second frame.
-3. **The cell unit: specified, and in the model** ("Stage 3"), with two
-   workloads on it and the random scripts that will check it. Next the
-   VHDL, the board, Xemu, and a demo.
+3. **The cell unit: specified, in the model and in VHDL** ("Stage 3"),
+   the VHDL bit-exact against the model in simulation and on the R6, in
+   a core that meets timing. Next Xemu, the reference, and a demo.
 4. **Later, if measurements ask:** pairs found in hardware (decision 5:
    PARTICLES' 3.7 ms a frame on the 45GS02 do not ask), a reciprocal
    square root (decision 8), more registers, the memory's second port for

@@ -34,6 +34,11 @@
 -- pointer, PSET, PGET, PIDX, VINW; the counters C0-C3 with PCNT and PLOOP,
 -- and PJUMP; the window written. A load's word is in F four clocks after
 -- the load issued, and no load issues while a store is on its way.
+-- MCP-4's cell unit (mcp_cell; MCP4.md, "Stage 3"): CSTEP hands it the unit
+-- and the state memory's port until its steps are done, and leaves MCOND;
+-- CSET writes its registers; CIN reads a cell's part into F (the converter
+-- for the place, then a load: six clocks from issue); COUT writes one, and
+-- holds the unit for its four or six clocks. The cell page is $020-$05F.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -118,6 +123,10 @@ architecture rtl of mcp is
   constant W_PCNT   : integer := 16#2E#;
   constant W_PLOOP  : integer := 16#2F#;
   constant W_PJUMP  : integer := 16#30#;
+  constant W_CSTEP  : integer := 16#31#;        -- MCP-4: the cell unit (mcp_cell)
+  constant W_CSET   : integer := 16#32#;
+  constant W_CIN    : integer := 16#33#;
+  constant W_COUT   : integer := 16#34#;
   constant SEQ_VPASS : integer := 16#41#;       -- (VPASS's sequence: not a wide form)
 
   -- the core's converter (MCP-3): b as it is, 12.4, u16 x 2^16, s16, 16.16, u8 x 2^8
@@ -587,6 +596,42 @@ architecture rtl of mcp is
   signal px_a, px_b : px_t := PX_NONE;
   signal seq_base : unsigned(16 downto 0) := (others => '0');   -- VOUTC's entry or pointer, as a byte address
 
+  -- MCP-4, the cell unit (mcp_cell): a CSTEP has the unit and the state
+  -- memory's port until it is done; CSET's register and value
+  signal cell_run, cell_start, cell_set : std_logic := '0';
+  signal c_ptr : unsigned(14 downto 0) := (others => '0');
+  signal c_cut, c_flag : std_logic := '0';
+  signal c_n : unsigned(7 downto 0) := (others => '0');
+  signal c_setd : unsigned(2 downto 0) := (others => '0');
+  signal c_setv : unsigned(11 downto 0) := (others => '0');
+  signal c_active, c_done, c_changed, c_reset, c_rwe : std_logic;
+  signal c_maddr : unsigned(14 downto 0);
+  signal c_mwe : std_logic_vector(3 downto 0);
+  signal c_mwd, c_mrd : std_logic_vector(31 downto 0);
+  signal c_rbyte : unsigned(7 downto 0);
+  signal sm_addr : unsigned(14 downto 0);
+  signal sm_we : std_logic_vector(3 downto 0);
+  signal sm_wd : lane8_t;
+  -- CIN: the converter's place (two clocks from issue), the state memory's
+  -- word three clocks on: a cell's part into F five clocks after issue
+  type ci_t is record
+    valid : std_logic;
+    dst : natural range 0 to 15;
+    part : natural range 0 to 2;
+    base : unsigned(14 downto 0);
+    lane : unsigned(1 downto 0);
+  end record;
+  constant CI_NONE : ci_t := (valid => '0', dst => 0, part => 0, base => (others => '0'), lane => "00");
+  signal ci_a, ci_b, ci_c, ci_d, ci_e : ci_t := CI_NONE;
+  -- COUT: it holds the unit while it converts the place and the value, reads
+  -- the byte if only a part of it is written, and writes
+  signal co_st : natural range 0 to 5 := 0;
+  signal co_part : natural range 0 to 2 := 0;
+  signal co_base : unsigned(14 downto 0) := (others => '0');
+  signal co_fp : std_logic_vector(31 downto 0) := (others => '0');
+  signal co_addr : unsigned(16 downto 0) := (others => '0');
+  signal co_v : std_logic_vector(7 downto 0) := (others => '0');
+
   -- programs
   signal pm_we : std_logic := '0';
   signal pm_waddr, pm_raddr : unsigned(8 downto 0) := (others => '0');
@@ -654,15 +699,31 @@ begin
       port map (clock => clock, we => va_we(j), waddr => va_waddr, wdata => va_wdata,
                 raddr => va_raddr, rdata => va_rd(j));
     sm_ram : entity work.mcp_sram generic map (AW => 15, DW => 8)
-      port map (clock => clock, a_we => rb_we(j), a_addr => rb_waddr, a_wdata => rb_wd(j),
+      port map (clock => clock, a_we => sm_we(j), a_addr => sm_addr, a_wdata => sm_wd(j),
                 a_rdata => sm_rd(j), b_addr => rb_raddr, b_rdata => rb_rd(j));
+    sm_wd(j) <= c_mwd(8 * j + 7 downto 8 * j) when c_active = '1' else rb_wd(j);
   end generate;
   rb_raddr <= vbank & fastio_addr(10 downto 2);
+  sm_addr <= c_maddr when c_active = '1' else rb_waddr;
+  sm_we <= c_mwe when c_active = '1' else rb_we;
+
+  -- the cell unit: its page is $020-$05F
+  cells : entity work.mcp_cell
+    port map (clock => clock, reset => c_reset, start => cell_start, s_ptr => c_ptr, s_cut => c_cut,
+              s_flag => c_flag, s_n => c_n, active => c_active, done => c_done, changed => c_changed,
+              set_we => cell_set, set_d => c_setd, set_v => c_setv,
+              m_addr => c_maddr, m_we => c_mwe, m_wdata => c_mwd, m_rdata => c_mrd,
+              r_we => c_rwe, r_addr => fastio_addr(6 downto 0), r_wdata => fastio_wdata, r_rdata => c_rbyte);
+  c_mrd <= sm_rd(3) & sm_rd(2) & sm_rd(1) & sm_rd(0);
+  c_reset <= wr_new and b2l(fastio_addr = x"107");
+  c_rwe <= wr_new and b2l(fastio_addr(11 downto 7) = "00000" and fastio_addr(6 downto 5) /= "00"
+                          and fastio_addr(6 downto 5) /= "11");
 
   rd_new <= cs and fastio_read and ((not last_rd) or b2l(fastio_addr /= last_addr));
   wr_new <= cs and fastio_write and ((not last_wr) or b2l(fastio_addr /= last_addr));
   busy <= b2l(qcount /= 0) or prog or b2l(pendf /= x"0000") or pend_cond or pend_mint or seq_active
-          or sd_a.valid or sd_b.valid or b2l(rb_we /= "0000") or b2l(pendp /= "0000");
+          or sd_a.valid or sd_b.valid or b2l(rb_we /= "0000") or b2l(pendp /= "0000")
+          or cell_run or b2l(co_st /= 0);
 
   process (clock)
     variable cmd : cmd_t;
@@ -703,6 +764,10 @@ begin
     variable lw : std_logic_vector(31 downto 0);
     variable lh : std_logic_vector(15 downto 0);
     variable a17 : signed(16 downto 0);
+    variable b17 : unsigned(16 downto 0);
+    variable sv : signed(15 downto 0);
+    variable top : integer range 0 to 255;
+    variable v8, ob : std_logic_vector(7 downto 0);
 
     function bit_of(i : integer) return std_logic_vector is
       variable v : std_logic_vector(15 downto 0) := (others => '0');
@@ -1041,8 +1106,9 @@ begin
           when W_EIN =>                                  -- Fd = the value at off8 from the word Pk points at
             pk := 1 + to_integer(unsigned(cm.v(1 downto 0)));
             off8 := cm.regs(3 downto 0) & unsigned(cm.v(7 downto 4));
-            if pv(d) = '1' or pp(pk) = '1' or sd_a.valid = '1' or sd_b.valid = '1' then
-              stall := true;                             -- (a store on its way has the port, and comes first)
+            if pv(d) = '1' or pp(pk) = '1' or sd_a.valid = '1' or sd_b.valid = '1' or ci_b.valid = '1' then
+              stall := true;                             -- (a store on its way has the port, and comes first;
+                                                         --  a CIN's read goes out in this clock)
             else
               if cm.v(3 downto 2) = "00" then
                 rb_waddr <= ptr(pk) + off8;
@@ -1150,6 +1216,59 @@ begin
                 rv := X_JUMP;
               end if;
             end if;
+          when W_CSTEP =>                                -- the region at Pd, stepped: the cell unit has the
+            if d < 1 or d > 4 or cm.regs(3 downto 2) /= "00" then     --  unit until it is done
+              rv := X_BAD;
+            elsif pv /= x"0000" or pcd = '1' or pmt = '1' or sd_a.valid = '1' or sd_b.valid = '1'
+                  or pp(d) = '1' then                    -- (once nothing is on its way any more)
+              stall := true;
+            else
+              cell_start <= '1';
+              cell_run <= '1';
+              c_ptr <= ptr(d);
+              c_cut <= cm.regs(0);
+              c_flag <= cm.regs(1);
+              c_n <= unsigned(cm.v(7 downto 0));
+            end if;
+          when W_CSET =>                                 -- cell register d = (s << 8 | t << 4 | u)
+            if d > 4 then
+              rv := X_BAD;
+            else
+              cell_set <= '1';
+              c_setd <= to_unsigned(d, 3);
+              c_setv <= cm.regs(3 downto 0) & unsigned(cm.v(7 downto 0));
+            end if;
+          when W_CIN =>                                  -- Fd = a part of the cell int(Ft) bytes from Ps
+            u4 := to_integer(unsigned(cm.v(3 downto 0)));
+            if s < 1 or s > 4 or u4 > 2 then
+              rv := X_BAD;
+            elsif pp(s) = '1' or pv(d) = '1' then
+              stall := true;
+            else
+              issue(CV_S16, bit_of(t), x"00000000", rb, x"00000000", 0);
+              if not stall then
+                ci_a.valid <= '1';
+                ci_a.dst <= d;
+                ci_a.part <= u4;
+                ci_a.base <= ptr(s);
+                pv(d) := '1';
+              end if;
+            end if;
+          when W_COUT =>                                 -- that part of that cell = Fd: the place's conversion
+            u4 := to_integer(unsigned(cm.v(3 downto 0)));  --  now, the value's next clock
+            if s < 1 or s > 4 or u4 > 2 then
+              rv := X_BAD;
+            elsif pp(s) = '1' then
+              stall := true;
+            else
+              issue(CV_S16, bit_of(t) or bit_of(d), x"00000000", rb, x"00000000", 0);
+              if not stall then
+                co_st <= 1;
+                co_part <= u4;
+                co_base <= ptr(s);
+                co_fp <= rc;
+              end if;
+            end if;
           when 0 => issue(16#01#, bit_of(d) or bit_of(s) or bit_of(t), ra, rb, rc, d);  -- FADD3
           when 1 => issue(16#02#, bit_of(d) or bit_of(s) or bit_of(t), ra, rb, rc, d);  -- FSUB3
           when 2 => issue(16#04#, bit_of(d) or bit_of(s) or bit_of(t), ra, rb, rc, d);  -- FMUL3
@@ -1190,6 +1309,13 @@ begin
       vl_a.valid <= '0';
       px_b <= px_a;
       px_a.valid <= '0';
+      cell_start <= '0';
+      cell_set <= '0';
+      ci_e <= ci_d;
+      ci_d <= ci_c;
+      ci_c <= ci_b;
+      ci_b <= ci_a;
+      ci_a.valid <= '0';
 
       -- the commands the bus brings (one access a clock: at most one command)
       enq := false;
@@ -1535,6 +1661,84 @@ begin
             ir_valid <= '1';
           end if;
         end if;
+      elsif cell_run = '1' or co_st /= 0 then              -- a CSTEP or a COUT has the unit
+        if cell_run = '1' and c_done = '1' then            -- the last step is done: MCOND as FCMP's of
+          cell_run <= '0';                                 --  the changed blocks against 0
+          if c_changed = '1' then
+            mcv := x"04";
+          else
+            mcv := x"02";
+          end if;
+        end if;
+        case co_st is
+          when 1 =>                                        -- the value's conversion
+            c_start <= '1';
+            c_op <= to_unsigned(CV_S16, 5);
+            c_a <= x"00000000";
+            c_b <= co_fp;
+            c_c <= x"00000000";
+            c_rm <= mctrl_x;
+            c_tag <= (others => '0');
+            co_st <= 2;
+          when 2 =>                                        -- the place: the cell's byte; read, if a part is written
+            b17 := (co_base & "00") + unsigned(resize(signed(cv_r(15 downto 0)), 17));
+            co_addr <= b17;
+            if co_part /= 1 then
+              rb_waddr <= b17(16 downto 2);
+            end if;
+            co_st <= 3;
+          when 3 =>                                        -- the value, held to what the part holds
+            sv := signed(cv_r(15 downto 0));
+            case co_part is
+              when 0 => top := 7;
+              when 1 => top := 255;
+              when others => top := 31;
+            end case;
+            if sv < 0 then
+              v8 := x"00";
+              flv(0) := '1';
+            elsif sv > top then
+              v8 := std_logic_vector(to_unsigned(top, 8));
+              flv(0) := '1';
+            else
+              v8 := std_logic_vector(sv(7 downto 0));
+            end if;
+            co_v <= v8;
+            if co_part = 1 then                            -- the whole byte: written
+              rb_waddr <= co_addr(16 downto 2);
+              rb_we <= "0000";
+              rb_we(to_integer(co_addr(1 downto 0))) <= '1';
+              rb_wd(to_integer(co_addr(1 downto 0))) <= v8;
+              co_st <= 0;
+            else
+              co_st <= 4;
+            end if;
+          when 4 =>
+            co_st <= 5;
+          when 5 =>                                        -- the byte as it was is here: the part into it
+            ob := sm_rd(to_integer(co_addr(1 downto 0)));
+            if co_part = 0 then
+              v8 := ob(7 downto 3) & co_v(2 downto 0);
+            else
+              v8 := co_v(4 downto 0) & ob(2 downto 0);
+            end if;
+            rb_waddr <= co_addr(16 downto 2);
+            rb_we <= "0000";
+            rb_we(to_integer(co_addr(1 downto 0))) <= '1';
+            rb_wd(to_integer(co_addr(1 downto 0))) <= v8;
+            co_st <= 0;
+          when others => null;
+        end case;
+        -- (a program keeps the entry it has fetched)
+        if prog = '1' then
+          if refill = '1' then
+            refill <= '0';
+            fp <= fp + 1;
+          elsif ir_valid = '0' then
+            ir <= pm_rdata;
+            ir_valid <= '1';
+          end if;
+        end if;
       elsif prog = '1' then
         if refill = '1' then                               -- (after a jump: the entry at pc next clock)
           refill <= '0';
@@ -1656,6 +1860,22 @@ begin
           pp(vl_b.dst) := '0';
         end if;
       end if;
+      -- CIN: the converter's place is here: the cell's word is read; three
+      -- clocks on, its part into F
+      if ci_b.valid = '1' then
+        b17 := (ci_b.base & "00") + unsigned(resize(signed(cv_r(15 downto 0)), 17));
+        rb_waddr <= b17(16 downto 2);
+        ci_c.lane <= b17(1 downto 0);
+      end if;
+      if ci_e.valid = '1' then
+        ob := sm_rd(to_integer(ci_e.lane));
+        case ci_e.part is
+          when 0 => fv(ci_e.dst) := i2f('0', x"000" & '0' & unsigned(ob(2 downto 0)), 0);
+          when 1 => fv(ci_e.dst) := i2f('0', x"00" & unsigned(ob), 0);
+          when others => fv(ci_e.dst) := i2f('0', x"00" & "000" & unsigned(ob(7 downto 3)), 0);
+        end case;
+        pv(ci_e.dst) := '0';
+      end if;
       -- the converter's integer onto a pointer (PIDX)
       if px_b.valid = '1' then
         ptr(px_b.dst) <= px_b.base + unsigned(cv_r(14 downto 0));
@@ -1765,6 +1985,15 @@ begin
         vl_b <= VL_NONE;
         px_a <= PX_NONE;
         px_b <= PX_NONE;
+        cell_run <= '0';
+        cell_start <= '0';
+        cell_set <= '0';
+        co_st <= 0;
+        ci_a <= CI_NONE;
+        ci_b <= CI_NONE;
+        ci_c <= CI_NONE;
+        ci_d <= CI_NONE;
+        ci_e <= CI_NONE;
         rb_we <= "0000";
         c_start <= '0';
         c_abort <= '1';                                  -- (the core drops what is in flight)
@@ -1783,7 +2012,7 @@ begin
   -- the byte at the address being read
   process (fastio_addr, f, flatch, mint_r, mlatch, mflags_r, mcond_r, mctrl_x, qcount,
            overrun, badop, aborted, prog, busy, mpptr, mpcnt, cntlatch, mperr, mplimit,
-           pm_rdata, plat, rb_rd, vinptr, vinidx, vfmt, vposexp, vtxidx, vbank, ptr)
+           pm_rdata, plat, rb_rd, vinptr, vinidx, vfmt, vposexp, vtxidx, vbank, ptr, c_rbyte)
     variable v : unsigned(7 downto 0);
     variable k : integer;
     variable fv : std_logic_vector(31 downto 0);
@@ -1806,7 +2035,12 @@ begin
           v := ptr(1 + to_integer(fastio_addr(3 downto 2)))(7 downto 0);
         when x"11" | x"15" | x"19" | x"1D" =>
           v := '0' & ptr(1 + to_integer(fastio_addr(3 downto 2)))(14 downto 8);
-        when others => v := x"00";
+        when others =>
+          if fastio_addr(7 downto 0) >= x"20" and fastio_addr(7 downto 0) <= x"5F" then   -- the cell page
+            v := c_rbyte;
+          else
+            v := x"00";
+          end if;
       end case;
     elsif fastio_addr(11 downto 8) = "0001" then
       case fastio_addr(7 downto 0) is

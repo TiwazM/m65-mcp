@@ -47,11 +47,17 @@
 #define LAT_PSET      1     /* a pointer set or moved: usable the next clock */
 #define LAT_PGET      3     /* a pointer out of the vertex array */
 #define LAT_PIDX      3     /* a pointer from a number: the stores' converter, then the add */
-/* the cell unit (MCP4.md, "Stage 3"): specified, not built. Counted: 4 clocks of the memory's
- * port for a word of each of a pair's two lines; assumed: a step's start and end, CIN's and COUT's
- * way through the converter to the memory */
-#define CSTEP_START   6     /* clocks before a step's first access and after its last */
-#define LAT_CIN       6     /* the converter makes the place, then a load */
+/* the cell unit (MCP4.md, "Stage 3"), as src/vhdl/mcp_cell.vhdl and mcp.vhdl do it: 4 clocks of
+ * the memory's port for a word of each of a pair's two lines; 17 more for a step to start and for
+ * its pipeline to run empty (a step with no block: 4 in all); 3 for a CSTEP itself. CIN: the
+ * converter makes the place (2 clocks), then a load (4). COUT holds the unit: the place's and the
+ * value's conversions, then the write (4 clocks in all), or the byte read first (6) */
+#define CSTEP_CLOCKS  3
+#define CSTEP_STEP    17
+#define CSTEP_EMPTY   4
+#define LAT_CIN       6
+#define SEQ_COUT      4
+#define SEQ_COUT_PART 6
 #define LOAD_AFTER_STORE 3  /* loads share the stores' port: a load goes once the last store's two
                                clocks to its data are over, and reads after that store's write */
 
@@ -61,7 +67,7 @@
 
 static mcp_state mcp;
 static uint64_t t_free, rdy_f[16], rdy_cond, rdy_mint, it_free, st_free, busy_end;
-static uint64_t rdy_p[5], st_last;
+static uint64_t rdy_p[5], st_last, t_cin = ~(uint64_t)0 - 8;
 static uint8_t landed_f[16];           /* this F register's value came from a memory: in the register itself from rdy_f on */
 static int lat_load = LAT_LOAD;       /* k_lat(): to see what another register on the read path costs */
 static uint64_t n_cmd, n_pass, n_load, n_store, n_iter, w_reg, w_iter, w_mem, n_cell;
@@ -74,6 +80,7 @@ struct cost_st {
     uint8_t need_p, wr_p, lat_p, load;      /* MCP-4: pointers (bit k: Pk), a load */
     uint8_t lands;                          /* what it writes into F comes from a memory */
     uint32_t span;                          /* a CSTEP: the clocks it holds the unit */
+    uint8_t cin, cout;
 };
 
 static void core_cost(struct cost_st *k, int cop, int d)
@@ -192,22 +199,27 @@ static void cost_of(struct cost_st *k, const mcp_cmd *c, int in_prog)
         case MCPW_CSTEP:                    /* it waits for everything that is on its way, then holds the unit */
             if (d >= 1 && d <= 4 && !(s & 12)) {
                 const int n = (int)(c->v & 255) ? (int)(c->v & 255) : 256;
+                const uint32_t words = (uint32_t)cnum(mcp.cset[MCPC_WORDS]), pairs = (uint32_t)cnum(mcp.cset[MCPC_PAIRS]);
                 k->need_all = 1; k->need_p = (uint8_t)(1 << d); k->wr_cond = 1;
-                k->span = mcp_cstep_accesses(&mcp, c->regs, (int)(c->v & 255)) + (uint32_t)(n * CSTEP_START);
+                k->span = CSTEP_CLOCKS;
+                for (int i = 0; i < n; i++) {
+                    const uint32_t cut = (uint32_t)((s ^ i) & 1);
+                    k->span += pairs - cut ? 4 * words * (pairs - cut) + CSTEP_STEP : CSTEP_EMPTY;
+                }
             }
             break;
         case MCPW_CIN:
-            if (s >= 1 && s <= 4 && u <= 2) {
+            if (s >= 1 && s <= 4 && u <= 2) {     /* (its read goes out two clocks on: no store is in its way) */
                 k->need = BIT(d) | BIT(t); k->wr = BIT(d);
                 k->need_p = (uint8_t)(1 << s);
-                k->lat = LAT_CIN; k->load = k->lands = 1;
+                k->lat = LAT_CIN; k->lands = k->cin = 1;
             }
             break;
-        case MCPW_COUT:                     /* the whole byte is a store; a part of it reads the byte first */
+        case MCPW_COUT:                     /* it holds the unit until its write goes out */
             if (s >= 1 && s <= 4 && u <= 2) {
-                k->need = BIT(d) | BIT(t); k->store = 1;
+                k->need = BIT(d) | BIT(t); k->store = k->cout = 1;
                 k->need_p = (uint8_t)(1 << s);
-                k->load = (uint8_t)(u != 1);
+                k->seq = u == 1 ? SEQ_COUT : SEQ_COUT_PART;
             }
             break;
         default: break;
@@ -257,6 +269,7 @@ static uint64_t clock_for(const struct cost_st *k, uint64_t t)
     t = a;
     if (k->iter && it_free > t) { w_iter += it_free - t; t = it_free; }
     if (k->load && st_last + LOAD_AFTER_STORE > t) { w_mem += st_last + LOAD_AFTER_STORE - t; t = st_last + LOAD_AFTER_STORE; }
+    if (k->load && t == t_cin + 2) { w_mem++; t++; }       /* (a CIN's read goes out in that clock) */
     return t;
 }
 
@@ -269,7 +282,8 @@ static int dispatch(struct cost_st *k, const mcp_cmd *c, int in_prog, uint64_t t
         k->seq = (uint8_t)vnorm3_clocks(&mcp.f[4 * (c->regs & 3)]);
         if (it_free > t + SEQ_VNORM3_ITER_AT) k->seq += (uint8_t)(it_free - (t + SEQ_VNORM3_ITER_AT));
     }
-    const uint64_t in = t + (k->span ? k->span - 1 : k->seq ? k->seq - 1 : k->lat);
+    const uint64_t in = t + (k->span ? k->span - 1 : k->seq && !k->cout ? k->seq - 1 : k->lat);
+    if (k->cin) { t_cin = t; n_load++; }
     uint16_t wr = k->wr;
     for (int r = 0; wr; r++, wr >>= 1)
         if (wr & 1) { rdy_f[r] = in; landed_f[r] = k->lands; }
@@ -280,9 +294,9 @@ static int dispatch(struct cost_st *k, const mcp_cmd *c, int in_prog, uint64_t t
     if (k->iter) it_free = t + k->lat;
     t_free = t + (k->span ? k->span : k->seq ? k->seq : 1);
     busy_end = max64(busy_end, in + !k->lands);
-    if (k->span) { st_free = max64(st_free, t_free); st_last = max64(st_last, in); n_cell += k->span; }
+    if (k->span) { st_free = max64(st_free, t_free); st_last = max64(st_last, in - 2); n_cell += k->span; }
     if (k->store) {
-        const uint64_t last = k->seq ? t_free - 2 : t;
+        const uint64_t last = k->cout ? t_free - 3 : k->seq ? t_free - 2 : t;
         st_free = max64(st_free, last + LAT_STORE);
         busy_end = max64(busy_end, last + LAT_STORE + 1);
         st_last = max64(st_last, last);
@@ -343,6 +357,7 @@ void k_reset(int sbits)
     memset(rdy_p, 0, sizeof rdy_p);
     memset(landed_f, 0, sizeof landed_f);
     rdy_cond = rdy_mint = it_free = st_free = busy_end = st_last = 0;
+    t_cin = ~(uint64_t)0 - 8;
     t_free = 1;
     n_cmd = n_pass = n_load = n_store = n_iter = w_reg = w_iter = w_mem = n_cell = 0;
 }

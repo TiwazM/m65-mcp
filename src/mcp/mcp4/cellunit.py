@@ -32,7 +32,7 @@ M32 = 0xFFFFFFFF
 SEED = 0x2545F491                           # the generator after MRESET
 ACCESS = 4                                  # the port's accesses for a word of each of a pair's two lines:
                                             #   two reads, two writes; that is two blocks
-START = 6                                   # clocks before a step's first access and after its last: assumed
+START = 17                                  # clocks more for a step to start and for its pipeline to run empty (the VHDL's)
 PERMS = list(itertools.permutations(range(4)))      # their numbers: the smallest order first
 PERM_NO = {p: i for i, p in enumerate(PERMS)}
 

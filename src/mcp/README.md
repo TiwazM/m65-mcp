@@ -27,7 +27,8 @@ The MEGA65 Mathematics Coprocessor.
   is in `mcp.vhdl`, checked in simulation and on a MEGA65 R6, and in
   the reference (its section 15) with an SDK example, and two programs
   run on it on the MEGA65 (`demo/particles/`, `demo/smoke/`). Its cell
-  unit is specified and in the model (stage 7), not built. No released core has MCP-4 yet: v1.2 is
+  unit is specified, in the model (stage 7) and in VHDL, checked in
+  simulation and on a MEGA65 R6 in a trial core that meets timing. No released core has MCP-4 yet: v1.2 is
   MCP-3.
 - **What is known to be wrong:** [`ISSUES.md`](ISSUES.md).
 
@@ -65,8 +66,9 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 | `demo/geo/` | the standard vertex program on a torus, against the model, on the board or in nvc |
 | `sdk/` | the SDK examples, their macros and print routines, and `run.py` to check them on the board or in Xemu |
 | `demo/xemu.py` | starts and stops a headless Xemu with the MCP for the runners (`--xemu`) |
-| `mcp4/` | MCP-4: the model with the hardware's clocks (`clk4.c`), the commands for Python (`stage0.py`), and three workloads on them: `particles.py`, `cells.py`, `smoke.py`; `cellunit.py` is the cell unit as specified, bit for bit, with the tools to write a table, `cellworld.py` two workloads on it (materials; particles falling into the cells), and `cellbugs.py` plants bugs in the model's cell unit to see that the random scripts tell; `edges.py` checks the new commands' edges; `simcheck.py` runs the workloads on the VHDL in nvc and compares state and clocks, `board.py` the particle scene on a MEGA65 |
+| `mcp4/` | MCP-4: the model with the hardware's clocks (`clk4.c`), the commands for Python (`stage0.py`), and three workloads on them: `particles.py`, `cells.py`, `smoke.py`; `cellunit.py` is the cell unit as specified, bit for bit, with the tools to write a table, `cellworld.py` two workloads on it (materials; particles falling into the cells), and `cellbugs.py` and `cellbugs_vhdl.py` plant bugs in the model's cell unit and in its VHDL to see that the random scripts tell; `edges.py` checks the new commands' edges; `simcheck.py` runs the workloads on the VHDL in nvc and compares state and clocks, `board.py` the particle scene on a MEGA65, `board_cells.py` the cells and particles there |
 | `../vhdl/mcp_sram.vhdl` | MCP-4's state memory, a lane of it: block RAM with a port that writes or reads, registered twice, and one that reads |
+| `../vhdl/mcp_cell.vhdl` | MCP-4's cell unit: its table, its materials' records, its generator, and the walk through a region of the state memory in blocks of 2 x 2 cells (checked in simulation and on a MEGA65 R6) |
 | `demo/mandel/`, `demo/vtime/` | the Mandelbrot benchmark; every command's timing (the reference's tables) |
 | `demo/show/` | on the screen: the Mandelbrot at 320 x 200 in 256 colours, and a turning lit torus at 30 frames a second (a vertex program and a face program in the MCP, DMA throughout) |
 | `demo/xmas/` | a Christmas demo for the 512 KB core: a lit, turning tree, 1,024 snowflakes in 3D and a palette animation at 50 or 60 frames a second, both frame buffers in the extended memory ([its README](demo/xmas/README.md)) |
