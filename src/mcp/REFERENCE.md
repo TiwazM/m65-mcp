@@ -8,7 +8,7 @@ the ACME include is [`include/mcp.inc`](include/mcp.inc), worked examples
 are in [`sdk/`](sdk/), and known problems in [`ISSUES.md`](ISSUES.md).
 
 **Which unit a core has:** MVER says. `$03` is MCP-3: the released cores
-up to v1.2. `$04` is MCP-4, which this repository's sources build:
+up to v1.2. `$04` is MCP-4, which release v1.5 has:
 everything MCP-3 has, unchanged, plus what is marked **(MCP-4)** here and
 all of [15](#15-the-state-memory-pointers-and-loops-mcp-4) and
 [16](#16-the-cell-unit-mcp-4). Software for MCP-3 runs on it as it is.

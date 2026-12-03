@@ -12,7 +12,9 @@
 > **The cell unit is specified, in the model and in VHDL** ("Stage 3"),
 > checked in simulation, in a core that meets timing, and on a MEGA65
 > R6. The reference has it as section 16, Xemu's unit does it clock for
-> clock, and [CELLS](demo/cells/README.md) runs on it.
+> clock, and [CELLS](demo/cells/README.md) and
+> [HUMBUG](demo/humbug/README.md) run on it. **Release v1.5 is the first
+> core with MCP-4.**
 
 Specification, 2026-12-02, on Tiwaz's question whether MCP-4 could be a 2D
 physics accelerator, for rigid and soft bodies, with this list:
@@ -601,8 +603,7 @@ Specified on 2026-12-03 and decided the same day. **It is in the model
 core that meets timing, and on a MEGA65 R6 it does what the model does**
 ("In VHDL", "On the board"). **It is in Xemu and in the reference**
 ("In Xemu and in the reference"), which is where a program's writer
-looks: [`REFERENCE.md`](REFERENCE.md), 16. No core for a flash slot has
-it.
+looks: [`REFERENCE.md`](REFERENCE.md), 16. Release v1.5's core has it.
 [`mcp4/cellunit.py`](mcp4/cellunit.py) is its definition on the host, bit
 for bit, and the tools to write a table; `model/mcp_model.c` has the same
 in C with the commands and registers.
@@ -1231,8 +1232,8 @@ As for MCP-1 to MCP-3:
    (section 15), in `mcp.inc`, in an SDK example (`sdk/state.asm`, run on
    the board and in Xemu) and in Xemu. Its first real program runs on
    the MEGA65,** with the 45GS02 finding the pairs
-   ([`demo/particles/`](demo/particles/README.md)). Left: a core for a
-   flash slot.
+   ([`demo/particles/`](demo/particles/README.md)). The core for a
+   flash slot is release v1.5's.
 2. **Fields: done without new hardware.** Workload 3 runs on the MEGA65
    at 64 x 64 ([`demo/smoke/`](demo/smoke/README.md)): a step is 29.7 ms
    there against the model's 29.6, every second frame.
@@ -1241,8 +1242,8 @@ As for MCP-1 to MCP-3:
    a core that meets timing, with a demo that runs there
    ([`demo/cells/`](demo/cells/README.md)); in Xemu, clock for clock,
    and in the reference (section 16) with an SDK example
-   (`sdk/cells.asm`, run on the board and in Xemu). Left: a core for a
-   flash slot.
+   (`sdk/cells.asm`, run on the board and in Xemu). The core for a
+   flash slot is release v1.5's.
 4. **Later, if measurements ask:** pairs found in hardware (decision 5:
    PARTICLES' 3.7 ms a frame on the 45GS02 do not ask), a reciprocal
    square root (decision 8), more registers, the memory's second port for

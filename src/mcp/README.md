@@ -3,10 +3,14 @@
 The MEGA65 Mathematics Coprocessor.
 
 - **To use it:** [`REFERENCE.md`](REFERENCE.md), the hardware reference
-  (registers, commands, memory layout, timing), and [`sdk/`](sdk/), seven
+  (registers, commands, memory layout, timing), and [`sdk/`](sdk/), eight
   examples to LOAD and RUN (scalar calculations, vectors, matrices,
   programs in the MCP's memory, what happens when a program does not
-  wait, and the MCP from BASIC 65).
+  wait, the MCP from BASIC 65, the state memory, the cell unit).
+- **Which core:** [the releases](https://github.com/TiwazM/m65-mcp/releases),
+  for the MEGA65 R6. v1.5 has MCP-4 (MVER reads `$04`) with its cell
+  unit; v1.2 and earlier have MCP-3 (`$03`), and what is marked MCP-4 in
+  the reference is not in them.
 - **Without a MEGA65:** Xemu with the MCP in it, the `mcp` branch of
   [TiwazM/xemu_ai_agent](https://github.com/TiwazM/xemu_ai_agent), built
   for Linux, Windows and macOS on its
@@ -18,21 +22,17 @@ The MEGA65 Mathematics Coprocessor.
 - **How it came to be:** the design in [`MCP.md`](MCP.md), and each stage as
   it was specified, built and checked in [`MCP1.md`](MCP1.md) (the scalar
   FPU), [`MCP2.md`](MCP2.md) (programs, multiply-add, vectors and matrices)
-  and [`MCP3.md`](MCP3.md) (geometry, vertex programs).
-- **What comes next:** [`MCP4.md`](MCP4.md), physics in two dimensions
-  (particles, contacts, springs, soft and rigid bodies, cells, smoke).
-  Specified and measured on the host with the model
-  ([`mcp4/`](mcp4/)). Its first stage (a state memory of 128 KB that
-  programs read and write through pointers, loops and jumps in programs)
-  is in `mcp.vhdl`, checked in simulation and on a MEGA65 R6, and in
-  the reference (its section 15) with an SDK example, and two programs
-  run on it on the MEGA65 (`demo/particles/`, `demo/smoke/`). Its cell
-  unit (a grid of cells that the unit steps by a table of rules a
-  program loads) is in the model (stage 7) and in VHDL, checked in
-  simulation and on a MEGA65 R6 in a trial core that meets timing, in
-  the reference (its section 16) with an SDK example, and in Xemu;
-  two demos run on it (`demo/cells/`, `demo/humbug/`). No released core
-  has MCP-4 yet: v1.2 is MCP-3.
+  [`MCP3.md`](MCP3.md) (geometry, vertex programs) and
+  [`MCP4.md`](MCP4.md) (physics in two dimensions: particles, contacts,
+  springs, soft and rigid bodies, cells, smoke).
+- **MCP-4,** what release v1.5 adds: a state memory of 128 KB that
+  programs read and write through pointers, with loops and jumps in
+  programs (the reference's section 15), and the cell unit, a grid of
+  cells that the unit steps by a table of rules a program loads
+  (section 16). Each was specified and measured on the host with the
+  model ([`mcp4/`](mcp4/)), then built and checked in simulation and on
+  a MEGA65 R6. Four demos run on it: `demo/particles/`, `demo/smoke/`,
+  `demo/cells/` and `demo/humbug/`.
 - **What is known to be wrong:** [`ISSUES.md`](ISSUES.md).
 
 MCP-1 is built and checked in simulation and on a MEGA65 R6 (board test:
@@ -49,7 +49,16 @@ MCP-3 ([`MCP3.md`](MCP3.md)) in four stages: making room (the MCP from
 19,316 LUTs to 11,035), the vertex path, geometry, light. Its board reads
 were all identical (45,355 and 42,863), and the standard vertex program
 on a 528-vertex torus leaves the result buffer byte for byte as the model
-does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
+does: 73 clocks a vertex unlit, 90 lit. The MCP was then 12,740 LUTs.
+
+MCP-4 ([`MCP4.md`](MCP4.md)) in two steps of hardware: the state memory
+with its pointers and loops, and the cell unit. Their board reads were
+all identical (89,474 and 95,501, three random scripts each), and so was
+the state of a particle scene after 40 frames and of a scene of cells
+and particles after twelve. The four demos' state and pictures are the
+host's byte for byte at every stop, in Xemu and on the R6. The MCP is
+now 16,407 LUTs and 55 block RAMs, of which the cell unit is 1,103 and
+18.
 
 ## Files
 

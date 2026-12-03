@@ -8,10 +8,11 @@ steps of the whole grid. What the materials do is a table of 32,768
 rules and eight records that the program loads; the 45GS02 moves a
 brush, writes its cells, and brings the grid to the screen.
 
-It needs a core with MCP-4's cell unit and 512 KB of chip RAM. **No
-released core has that:** it runs on the trial core of 2026-12-03
-(loaded over JTAG) and in Xemu, whose `mcp` branch has the unit from
-commit f51840c8 on.
+It needs a core with MCP-4's cell unit and 512 KB of chip RAM: **release
+v1.5** (v1.2 and earlier have neither the unit nor MCP-4), or Xemu,
+whose `mcp` branch has the unit from commit f51840c8 on. What is said
+below of a MEGA65 was seen on the trial core of 2026-12-03, loaded over
+JTAG, which v1.5's core follows.
 
 | | Xemu, PAL | Xemu, NTSC | MEGA65 R6, NTSC |
 |---|---|---|---|

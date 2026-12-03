@@ -134,8 +134,8 @@ MCPW_EOUT   = $2d               ; EIN's place = Fd, in EIN's formats
 MCPW_PCNT   = $2e               ; counter Cd = and starts over from (s << 8 | t << 4 | u)
 MCPW_PLOOP  = $2f               ; (in a program) Cd one less; not 0 yet: on at entry (s << 8 | t << 4 | u)
 MCPW_PJUMP  = $30               ; (in a program) on at that entry if MCOND and d, or always (d = 0)
-; MCP-4's cell unit (REFERENCE.md, 16; a trial core has it, no released one yet: after MRESET
-; MCP_CREGS reads 40 where it is)
+; MCP-4's cell unit (REFERENCE.md, 16; release v1.5 has it: after MRESET MCP_CREGS reads 40
+; where it is)
 MCPW_CSTEP  = $31               ; the region at the word Pd, (t << 4 | u) steps (0: 256); s bit 0 the first cut, bit 1 the flag
 MCPW_CSET   = $32               ; cell register d = (s << 8 | t << 4 | u): MCPC_*
 MCPW_CIN    = $33               ; Fd = of the cell int(Ft) bytes from the word Ps: u 0 its material, 1 the byte, 2 its five bits
