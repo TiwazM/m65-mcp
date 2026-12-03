@@ -72,6 +72,8 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 | `demo/snowflake/` | an ice crystal grown on a hexagonal grid of 128 x 128 FP32 (Reiter's model): the two grids are the extended memory, the MCP does every sum, 13 steps a second ([its README](demo/snowflake/README.md)) |
 | `demo/globe/` | a snow globe: 1,280 snowflakes as particles, each moved by a pass of an MCP program a frame (drag, gravity, turbulence, the glass), shaken by the joystick; 50 or 60 frames a second ([its README](demo/globe/README.md)) |
 | `demo/room/` | a Christmas living room to walk about in: a raycaster with textured walls, floor, ceiling and things, whose arithmetic the MCP does and whose programs store ready DMA jobs; 50 or 60 frames a second ([its README](demo/room/README.md)) |
+| `demo/particles/` | MCP-4's first program: 255 particles (balls, a rope bridge, a cloth, soft and rigid bodies) and a hand that pushes, holds and tears; the MCP does the dynamics in its state memory, the 45GS02 finds the pairs that may touch; 50 or 60 frames a second ([its README](demo/particles/README.md)) |
+| `demo/smoke/` | MCP-4's second: smoke as a fluid on 64 x 64 cells of four FP32, the state memory's 128 KB; every pass a looped MCP program, the picture the MCP's own; 25 or 30 steps a second ([its README](demo/smoke/README.md)) |
 
 ## Running the checks
 
