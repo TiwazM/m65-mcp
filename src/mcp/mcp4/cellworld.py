@@ -29,10 +29,12 @@ FUEL, LIFE, THICK = 4, 15, 15               # wood's fuel; a fire's life; a smok
 
 
 # ---------------------------------------------------------------- the materials
-def rule(b, r0, r1, rare):
+def rule(b, r0, r1, rare, keen=False):
     """a b over c d. r0, r1: coins; rare: 1 in 8.
     The event makes every cell of the block count: wood its fuel down, fire its life, smoke its
-    thickness, water its warmth up (the records below)."""
+    thickness, water its warmth up (the records below).
+    keen (the CELLS demo's): wood chars in every step it shares a block with fire, and a fire with
+    nothing to feed it rises only a step in four, so a flame beside wood stays long enough to take it."""
     q = b.m
     fire, fuel = FIRE in q, WOOD in q or OIL in q
     if fire and WATER in q:                 # water puts fire out, and is warmed by it
@@ -49,14 +51,14 @@ def rule(b, r0, r1, rare):
                 if q[i] == EMPTY and q[i + 2] == FIRE:
                     b.become(i, FIRE if fuel else SMOKE)
                     break
-        b.event = r1                        # wood chars, fire burns down
+        b.event = 1 if keen and WOOD in q else r1           # wood chars, fire burns down
     elif SMOKE in q and WATER not in q:
         b.event = rare                      # smoke thins
     hold = fire and fuel                    # a fire stays on what feeds it
     still = True
     for t, u in ((0, 2), (1, 3)):           # down: the heavier of a column sinks; fire and smoke rise on a coin
         if C.MOVES[q[t]] and C.MOVES[q[u]] and C.HEAVY[q[t]] > C.HEAVY[q[u]] and (C.HEAVY[q[u]] >= 0 or r0) \
-                and not (hold and FIRE in (q[t], q[u])):
+                and not (hold and FIRE in (q[t], q[u])) and not (keen and q[u] == FIRE and not r1):
             b.swap(t, u)
             still = False
     for t, u, side, under in ((0, 3, 1, 2), (1, 2, 0, 3)):      # aslant: what cannot sink slides
@@ -87,6 +89,10 @@ def records():
             R(S.BORN_K, FUEL, S.KEEP, S.LESS1, low=FIRE, me=WOOD),          # charred through, it burns
             R(S.BORN_K, LIFE, S.KEEP, S.LESS1, low=SMOKE, me=FIRE),         # burnt down, it is smoke
             R(S.BORN_RANDOM, THICK, S.KEEP, S.LESS1, low=EMPTY, me=SMOKE)]  # thinned out, it is gone
+
+
+def rule_keen(b, r0, r1, rare):
+    return rule(b, r0, r1, rare, keen=True)
 
 
 def setup(u):

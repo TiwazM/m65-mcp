@@ -1074,7 +1074,10 @@ As stage 1 was, each before the next:
 4. **A core, its timing and size, and the board: done** ("In VHDL",
    "On the board").
 5. **Xemu's unit,** and the reference.
-6. **A demo on the MEGA65.**
+6. **A demo on the MEGA65: done,** [`demo/cells/`](demo/cells/README.md):
+   the grid, the screen and a brush; the grid and the frame buffer are
+   the host's byte for byte, in Xemu and on the R6, at 50 or 60 frames a
+   second.
 
 ### Not in it
 
@@ -1185,7 +1188,9 @@ As for MCP-1 to MCP-3:
    there against the model's 29.6, every second frame.
 3. **The cell unit: specified, in the model and in VHDL** ("Stage 3"),
    the VHDL bit-exact against the model in simulation and on the R6, in
-   a core that meets timing. Next Xemu, the reference, and a demo.
+   a core that meets timing, with a demo that runs there
+   ([`demo/cells/`](demo/cells/README.md)). Next Xemu (a local build has
+   the unit), the reference, and a core for a flash slot.
 4. **Later, if measurements ask:** pairs found in hardware (decision 5:
    PARTICLES' 3.7 ms a frame on the 45GS02 do not ask), a reciprocal
    square root (decision 8), more registers, the memory's second port for

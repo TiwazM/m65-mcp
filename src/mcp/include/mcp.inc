@@ -134,6 +134,21 @@ MCPW_EOUT   = $2d               ; EIN's place = Fd, in EIN's formats
 MCPW_PCNT   = $2e               ; counter Cd = and starts over from (s << 8 | t << 4 | u)
 MCPW_PLOOP  = $2f               ; (in a program) Cd one less; not 0 yet: on at entry (s << 8 | t << 4 | u)
 MCPW_PJUMP  = $30               ; (in a program) on at that entry if MCOND and d, or always (d = 0)
+; MCP-4's cell unit (src/mcp/MCP4.md, "Stage 3"; a trial core has it, no released one yet)
+MCPW_CSTEP  = $31               ; the region at the word Pd, (t << 4 | u) steps (0: 256); s bit 0 the first cut, bit 1 the flag
+MCPW_CSET   = $32               ; cell register d = (s << 8 | t << 4 | u): MCPC_*
+MCPW_CIN    = $33               ; Fd = of the cell int(Ft) bytes from the word Ps: u 0 its material, 1 the byte, 2 its five bits
+MCPW_COUT   = $34               ; that part of that cell = Fd
+MCPC_WORDS  = 0                 ; words a line (4 cells each)
+MCPC_PAIRS  = 1                 ; pairs of lines
+MCPC_STRIDE = 2                 ; a line's words on
+MCPC_SEL    = 3                 ; what the table's address bits 12, 13, 14 are, two bits each: 0 a coin, 1 a rare bit, 2 the cut, 3 the flag
+MCPC_RATE   = 4                 ; the rare bits' n (1 in 2^n), bits 0-2, 4-6, 8-10
+MCP_CTPTR   = $20               ; the cell page (offsets from MCP): the table's entry CTDATA writes, 2 bytes
+MCP_CTDATA  = $24               ;   an entry, four bytes, all four addresses one port
+MCP_CSEED   = $28               ;   the generator
+MCP_CCHANGED = $2c              ;   the blocks the last CSTEP changed, 2 bytes
+MCP_CRECORDS = $40              ;   the eight materials' records, four bytes each
 MCPE_FP32   = 0                 ; EIN's and EOUT's formats: FP32,
 MCPE_HALF   = 1                 ;   its top half,
 MCPE_S12_4  = 2                 ;   s16 12.4,
