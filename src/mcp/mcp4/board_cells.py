@@ -1,4 +1,5 @@
-"""board_cells: the cell unit's workload on a MEGA65 (the trial core with it, loaded over JTAG).
+"""board_cells: the cell unit's workload on a MEGA65 (the trial core with it, loaded over JTAG),
+or in a Xemu with the unit.
 
 simcheck.py's cells scene (fire in oil beside wood, sand, water, 24 particles that land; twelve
 frames of two cell steps and two particle steps), played by the board test (demo/mcptest.prg):
@@ -7,6 +8,7 @@ not fit the player's records: it is put into chip RAM at $50000 and copied to CT
 with its destination held, as a program would load it.
 
     python3 board_cells.py BITSTREAM      ("-": the core that is running, loaded afresh)
+    python3 board_cells.py xemu           (no board: a headless Xemu, ../demo/xemu.py)
 """
 import os, subprocess, sys, time
 
@@ -18,12 +20,15 @@ import cellunit as C
 
 M65 = os.environ.get("M65RS", "/Applications/mega65studio/m65rs")
 DEMO = os.path.join(HERE, "..", "demo")
+sys.path.insert(0, DEMO)
+import xemu                                         # noqa: E402
+LINK = []                                           # m65rs's connection options (Xemu: its socket)
 OUTB = os.path.join(OUT, "board-cells")
 FRAMES, TIMED = 12, 3
 
 
 def m65(*a):
-    r = subprocess.run([M65] + list(a), capture_output=True, text=True)
+    r = subprocess.run([M65] + LINK + list(a), capture_output=True, text=True)
     if r.returncode:
         sys.exit("m65rs %s: %s" % (" ".join(a), r.stdout + r.stderr))
     return r.stdout + r.stderr
@@ -147,7 +152,13 @@ def main():
     open(os.path.join(OUTB, "table.bin"), "wb").write(tab)
     print("%d frames: %d records, %d reads, %d stamps; the table %d bytes" % (FRAMES, nrec, len(exp), nt, len(tab)))
 
+    if bit == "xemu":                               # (the table is at $50000-$6FFFF: chip RAM of 512 KB, as the core's)
+        os.environ["XEMU_ARGS"] = (os.environ.get("XEMU_ARGS", "") + " -ram512").strip()
+        LINK[:] = xemu.start()
     for attempt in range(3):
+        if bit == "xemu":
+            core = "Xemu, MVER $%02X" % peek("ffdf102")
+            break
         if bit != "-":                              # ("-": the core that is running, freshly loaded)
             print(m65("jtag", "bit", bit).strip().splitlines()[-1])
             time.sleep(12)
@@ -208,7 +219,7 @@ def main():
     span = lambda i: (int(ts[2 * i] - ts[2 * i + 1]) & 0xFFFFFFFF) * tick
     base, per = span(0), (span(1) - span(0)) / 12
     print("%s; the player's own time %.1f us a stretch and %.2f us a byte written" % ("NTSC" if ntsc else "PAL", base, per))
-    print("  %-36s %10s %10s %8s" % ("", "the model", "the board", ""))
+    print("  %-36s %10s %10s %8s" % ("", "the model", "Xemu" if bit == "xemu" else "the board", ""))
     for i, (name, clk, nbytes, n) in enumerate(u.timed):
         us = span(i + 2) - base - per * nbytes
         print("  %-36s %10d %10.0f %+7.2f%%" % (name, clk, us * 40.5, 100 * (us * 40.5 / clk - 1)))
@@ -216,4 +227,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    finally:
+        xemu.stop_mine()

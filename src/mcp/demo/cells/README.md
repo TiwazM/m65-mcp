@@ -2,15 +2,16 @@
 
 Sand, water, oil, wood, fire and smoke on 160 x 100 cells, a byte a cell
 in the M65-MCP's state memory. The MCP's cell unit steps them
-([`MCP4.md`](../../MCP4.md), "Stage 3"): one command, `CSTEP`, is two
+([`REFERENCE.md`](../../REFERENCE.md), 16; how it came to be:
+[`MCP4.md`](../../MCP4.md), "Stage 3"): one command, `CSTEP`, is two
 steps of the whole grid. What the materials do is a table of 32,768
 rules and eight records that the program loads; the 45GS02 moves a
 brush, writes its cells, and brings the grid to the screen.
 
 It needs a core with MCP-4's cell unit and 512 KB of chip RAM. **No
 released core has that:** it runs on the trial core of 2026-12-03
-(loaded over JTAG) and in an Xemu built with the unit, which is not
-released either.
+(loaded over JTAG) and in Xemu, whose `mcp` branch has the unit from
+commit f51840c8 on.
 
 | | Xemu, PAL | Xemu, NTSC | MEGA65 R6, NTSC |
 |---|---|---|---|
@@ -40,7 +41,7 @@ monitor's link.
 
 ```
 python3 src/mcp/demo/cells/run.py build     # out/cells.d81
-python3 src/mcp/demo/cells/run.py           # in Xemu ($XEMU: one built with the cell unit), against the host
+python3 src/mcp/demo/cells/run.py           # in Xemu ($XEMU: its mcp branch, f51840c8 or later), against the host
 python3 src/mcp/demo/cells/run.py board     # the same on a MEGA65 at READY with the cell unit
 python3 src/mcp/demo/cells/run.py show      # onto the MEGA65 and left running
 ```
@@ -98,8 +99,9 @@ the two steps are 0.4.
 - **The frame buffer's tearing:** two buffers change places at the
   border, so there should be none; a movie off the HDMI output looks
   right, and no frame of it was checked.
-- **Xemu:** the unit is in a local build only, not yet on the `mcp`
-  branch; its clocks there are not set against the hardware's.
+- **Xemu's clocks** for the unit are the hardware's in simulation,
+  clock for clock (its `vs_hardware.py`). On the R6 the unit's times
+  were measured to a tick of the CIA's clock, which is 40 of the MCP's.
 
 ## Files
 

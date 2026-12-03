@@ -11,7 +11,8 @@
 > [PARTICLES](demo/particles/README.md) and [SMOKE](demo/smoke/README.md).
 > **The cell unit is specified, in the model and in VHDL** ("Stage 3"),
 > checked in simulation, in a core that meets timing, and on a MEGA65
-> R6.
+> R6. The reference has it as section 16, Xemu's unit does it clock for
+> clock, and [CELLS](demo/cells/README.md) runs on it.
 
 Specification, 2026-12-02, on Tiwaz's question whether MCP-4 could be a 2D
 physics accelerator, for rigid and soft bodies, with this list:
@@ -598,12 +599,13 @@ Specified on 2026-12-03 and decided the same day. **It is in the model
 (its stage 7) and in VHDL** (`../vhdl/mcp_cell.vhdl`, and its commands in
 `mcp.vhdl`), the two set against each other in simulation, **in an R6
 core that meets timing, and on a MEGA65 R6 it does what the model does**
-("In VHDL", "On the board"). It is not in Xemu or in the reference, and
-no core for a flash slot has it.
+("In VHDL", "On the board"). **It is in Xemu and in the reference**
+("In Xemu and in the reference"), which is where a program's writer
+looks: [`REFERENCE.md`](REFERENCE.md), 16. No core for a flash slot has
+it.
 [`mcp4/cellunit.py`](mcp4/cellunit.py) is its definition on the host, bit
 for bit, and the tools to write a table; `model/mcp_model.c` has the same
-in C with the commands and registers. The opcodes and offsets are free
-ones and can still move.
+in C with the commands and registers.
 
 **Decided (Tiwaz, 2026-12-03):**
 
@@ -960,6 +962,44 @@ can come between its read and its write.
   the machine's own that uses the unit (the scripts and the scene are
   played by the board test).
 
+### In Xemu and in the reference
+
+2026-12-03.
+
+- **Xemu** (its `mcp` branch, commit f51840c8): the synced model, and
+  the unit's clocks for the four commands. Its checker
+  (`vs_hardware.py`) sets the unit beside the VHDL: 306 timed programs
+  (78 of them the cell unit's: each command alone and in a row, and
+  beside loads, stores, the divider, pointers and jumps) at the
+  hardware's clocks a pass; MSTATUS idle in the hardware's clock after
+  123 kinds of command (24 the cell unit's) at 24 delays; eight random
+  scripts of stage 7, every one of 8,723 waits ending in the hardware's
+  clock. Six constants and two rules of the unit's timing were put wrong
+  by a clock, one at a time: each was told. (Two more lines that the
+  first version had were told by nothing, did nothing, and are gone.)
+- **In Xemu itself:** the board test's three stage 7 scripts (95,501
+  reads, the model's); the cells and the particles
+  (`mcp4/board_cells.py xemu`: 16,776 reads identical, the cells' two
+  steps 15,682 to 15,721 clocks and the particles' 2,594 to 2,633 in
+  NTSC, where the R6 gave 15,708 to 15,748 and 2,614 to 2,653: a tick
+  of the CIA's clock is 40); CELLS at its seven stops in PAL and NTSC;
+  PARTICLES, SMOKE, the vertex program test and the SDK's examples as
+  before.
+- **The reference:** section 16, with the memory map, MRESET and the
+  DMA table brought up to it. `mcp.inc` has the commands and the page.
+- **An SDK example,** [`sdk/cells.asm`](sdk/cells.asm): two materials, a
+  table of 32 rules loaded entry by entry (so it does not need the
+  131,072 bytes), three grains put in with COUT, twelve steps, CIN and
+  CCHANGED read back. What it prints was worked out by hand apart from
+  the MCP and its model; Xemu prints that, and so does the R6 (the trial
+  core, the CELLS demo's table still in the unit when it ran).
+- **How a program tells** that a core has the unit: MVER did not change
+  for it. After MRESET `$030` reads 40.
+- **The board test's default** (`demo/build.sh`) is now stage 7, as the
+  bench's, and 2,500 commands: with the cell unit's commands in a
+  script, 3,000 are more than the player's 65,535 records for three
+  seeds of twelve.
+
 ### At work: materials
 
 ![Fire in the oil, up the post, through the tank's floor; then the water](mcp4/cellworld_materials.png)
@@ -1073,7 +1113,8 @@ As stage 1 was, each before the next:
    scripts, the workloads' state and clocks, bugs planted in the VHDL.
 4. **A core, its timing and size, and the board: done** ("In VHDL",
    "On the board").
-5. **Xemu's unit,** and the reference.
+5. **Xemu's unit, and the reference: done** ("In Xemu and in the
+   reference").
 6. **A demo on the MEGA65: done,** [`demo/cells/`](demo/cells/README.md):
    the grid, the screen and a brush; the grid and the frame buffer are
    the host's byte for byte, in Xemu and on the R6, at 50 or 60 frames a
@@ -1189,8 +1230,10 @@ As for MCP-1 to MCP-3:
 3. **The cell unit: specified, in the model and in VHDL** ("Stage 3"),
    the VHDL bit-exact against the model in simulation and on the R6, in
    a core that meets timing, with a demo that runs there
-   ([`demo/cells/`](demo/cells/README.md)). Next Xemu (a local build has
-   the unit), the reference, and a core for a flash slot.
+   ([`demo/cells/`](demo/cells/README.md)); in Xemu, clock for clock,
+   and in the reference (section 16) with an SDK example
+   (`sdk/cells.asm`, run on the board and in Xemu). Left: a core for a
+   flash slot.
 4. **Later, if measurements ask:** pairs found in hardware (decision 5:
    PARTICLES' 3.7 ms a frame on the 45GS02 do not ask), a reciprocal
    square root (decision 8), more registers, the memory's second port for

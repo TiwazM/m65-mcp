@@ -8,10 +8,12 @@ the ACME include is [`include/mcp.inc`](include/mcp.inc), worked examples
 are in [`sdk/`](sdk/), and known problems in [`ISSUES.md`](ISSUES.md).
 
 **Which unit a core has:** MVER says. `$03` is MCP-3: the released cores
-up to v1.2. `$04` is MCP-4's first stage, which this repository's sources
-build: everything MCP-3 has, unchanged, plus what is marked **(MCP-4)**
-here and all of [15](#15-the-state-memory-pointers-and-loops-mcp-4).
-Software for MCP-3 runs on it as it is.
+up to v1.2. `$04` is MCP-4, which this repository's sources build:
+everything MCP-3 has, unchanged, plus what is marked **(MCP-4)** here and
+all of [15](#15-the-state-memory-pointers-and-loops-mcp-4) and
+[16](#16-the-cell-unit-mcp-4). Software for MCP-3 runs on it as it is.
+The cell unit came after MCP-4's first stage and MVER did not change for
+it: [16](#16-the-cell-unit-mcp-4) says how a program tells.
 
 Every timing here was measured on a MEGA65 R6 (`demo/vtime/vtime.py`,
 `demo/geo/geo.py`); a clock is the core's 40.5 MHz clock, 24.7 ns.
@@ -38,6 +40,7 @@ its timing included ([`README.md`](README.md), "Without a MEGA65").
 13. [The 45GS02's side](#13-the-45gs02s-side)
 14. [DMA](#14-dma)
 15. [The state memory, pointers and loops (MCP-4)](#15-the-state-memory-pointers-and-loops-mcp-4)
+16. [The cell unit (MCP-4)](#16-the-cell-unit-mcp-4)
 
 ## 1. Overview
 
@@ -74,7 +77,8 @@ Offsets are from `$FFDF000`.
 |---|---|---|
 | `$000-$00F` | the vertex page: the vertex array's port and the vertex path's registers ([4.2](#42-the-vertex-page-000-00f)) | read, write |
 | `$010-$01F` | **(MCP-4)** the pointers P1-P4 ([15.2](#152-pointers)) | read, write |
-| `$020-$0FF` | reserved | reads 0 |
+| `$020-$05F` | **(MCP-4)** the cell page: the cell unit's table port, generator and records ([16.7](#167-the-cell-page-020-05f)) | read, write |
+| `$060-$0FF` | reserved | reads 0 |
 | `$100-$137` | the control page: status, results, the stream and program ports ([4.1](#41-the-control-page-100-137)) | read, write |
 | `$180-$1FF` | register forms: a write to `$180 + opcode` issues a command | write |
 | `$200-$2FF` | wide forms: two writes at `$200 + op * 2` issue a command | write |
@@ -705,10 +709,15 @@ Writing MRESET (`$107`):
   MPLIMIT to `$100000`; restarts the stream and MPLOAD
 - sets VINPTR, VINIDX, VFMT, VPOSEXP, VTXIDX and VBANK to 0
 - **(MCP-4)** sets P1-P4 and the counters C0-C3 to 0
+- **(MCP-4)** stops a CSTEP that is running, and sets the cell unit's
+  registers: a region of 160 x 100 cells by rows, CSEL `$10`, CRATE
+  `$444`, CSEED `$2545F491`, CTPTR and CCHANGED 0
+  ([16](#16-the-cell-unit-mcp-4))
 
 It **keeps** the contents of program memory, the vertex array and the
-result buffer. The unit is in this state after the core starts; do not
-rely on what those three memories hold then.
+result buffer, and **(MCP-4)** of the cell unit's table and records. The
+unit is in this state after the core starts; do not rely on what those
+memories hold then.
 
 ## 13. The 45GS02's side
 
@@ -745,6 +754,7 @@ side effects, so the DMA controller can do the moving. With an enhanced
 | read results | copy from `$F800` (the window), VBANK set first |
 | read one field of every entry | the same with a source step of 32 (option `$83`, `$20`) |
 | **(MCP-4)** write the state memory | copy to `$F800` (the window), VBANK set first, the unit idle |
+| **(MCP-4)** load the cell unit's table | CTPTR set first; copy 4 bytes an entry to `$F024` (CTDATA), the destination held, the unit idle |
 
 A list that loads F4-F7 from `values`:
 
@@ -906,3 +916,262 @@ Measured on the model with these clocks (`mcp4/particles.py --bench`,
 - **A list must not change under a program that reads it.** Wait before
   writing the vertex array again.
 - **The state memory is not cleared** by MRESET or by anything else.
+
+## 16. The cell unit (MCP-4)
+
+A grid of cells in the state memory that the unit steps itself: sand
+that falls, water that spreads, fire that climbs wood and leaves smoke.
+One command steps a region. What the cells do is a table and eight
+records, which software loads: the unit knows nothing of sand. Why and
+how it was built, and the rules that were tried on it:
+[`MCP4.md`](MCP4.md), "Stage 3". A worked example:
+[`sdk/cells.asm`](sdk/cells.asm). A whole program:
+[`demo/cells/`](demo/cells/README.md). To write a table from rules in
+Python: [`mcp4/cellunit.py`](mcp4/cellunit.py), which is also the unit's
+definition on the host, bit for bit.
+
+**Whether a core has it:** MVER is `$04` with it and without it. After
+MRESET, `$030` reads 40 on a core that has the cell unit, and 0 on one
+with MCP-4's first stage only.
+
+### 16.1 Cells
+
+- **A byte a cell.** Its low 3 bits are the material, 0 to 7. Its upper
+  5 bits are the grain's own and go where the grain goes
+  ([16.3](#163-the-five-bits)). Copied to the screen as it is, a cell is
+  one of 256 colours: a material in 32 shades.
+- **A region** is lines of cells in the state memory: CWORDS words a
+  line (4 cells a word, the first at the word's lowest byte), CPAIRS
+  pairs of lines, a line every CSTRIDE words. Its first word is the one
+  a pointer points at, so a program moves it with PSET and PIDX, and can
+  step a part of a grid.
+- **What a line is, software says:** a row of the picture or a column.
+  The unit knows "the next cell of this line" and "the same cell of the
+  next line", no more. A grid kept by columns takes the same rules with
+  b and c changed over (below).
+- **Addresses wrap** at the memory's end, as a pointer's do. A region
+  whose lines lie over one another (CSTRIDE under CWORDS, or the region
+  longer than the memory) is not defined.
+
+### 16.2 The table
+
+32,768 entries of 18 bits. A step looks at the cells in blocks of 2 x 2:
+a and b are a block's two cells in its first line, c and d the same two
+in its second. The block's address in the table:
+
+| Bits | |
+|---|---|
+| 0-2, 3-5, 6-8, 9-11 | the materials of a, b, c, d |
+| 12, 13, 14 | three more bits, each as CSEL says ([16.4](#164-the-three-more-bits-and-the-generator)) |
+
+The entry there:
+
+| Bits | |
+|---|---|
+| 0-2, 3-5, 6-8, 9-11 | the new materials of a, b, c, d |
+| 12-16 | the order: which old cell each new cell takes its five bits from, by number (below). Above 23: as 0 |
+| 17 | the event: this block's cells count ([16.3](#163-the-five-bits)) |
+
+The 24 orders, each written as the old cells that the new a, b, c, d
+take their five bits from:
+
+| | | | | | |
+|---|---|---|---|---|---|
+| 0 abcd | 1 abdc | 2 acbd | 3 acdb | 4 adbc | 5 adcb |
+| 6 bacd | 7 badc | 8 bcad | 9 bcda | 10 bdac | 11 bdca |
+| 12 cabd | 13 cadb | 14 cbad | 15 cbda | 16 cdab | 17 cdba |
+| 18 dabc | 19 dacb | 20 dbac | 21 dbca | 22 dcab | 23 dcba |
+
+So 0 leaves every grain's bits where they are; 14 goes with a and c
+changing places (a grain falling in the block's first column, if lines
+are rows), 5 with b and d, 16 with both, 6 with a and b.
+
+The table is loaded through CTPTR and CTDATA
+([16.7](#167-the-cell-page-020-05f)). **It is not cleared** when the
+core starts, and MRESET keeps it: load every entry a block of the grid
+can address. That is all 131,072 bytes by one DMA job with its
+destination held ([14](#14-dma)), or, for a few materials and fixed
+three bits, the handful of entries those can make
+([`sdk/cells.asm`](sdk/cells.asm) loads 32).
+
+### 16.3 The five bits
+
+A grain's five bits can be carried, set, counted, and made to turn the
+material into another. A record for each material says how, 32 bits at
+`$040 + 4 * material`:
+
+| Bits | |
+|---|---|
+| 0-4 | K |
+| 5-6 | what a cell gets that has just become this material: 0 what it had, 1 K, 2 random bits, and-ed with K |
+| 8-9 | what a step does to a cell of this material in a block without the event: 0 nothing, 1 one less, 2 one more |
+| 10-11 | the same in a block with the event |
+| 12-14 | the material it becomes when one less is asked of 0 |
+| 16-18 | the material it becomes when one more is asked of 31 |
+
+The other bits are not kept and read 0.
+
+- **Carried:** the entry's order. Sand that falls takes its shade with
+  it.
+- **Set:** a cell has just become a material when the entry gives it one
+  that the cell its bits come from did not have. Then the new material's
+  record says what it starts with, and the cell does not count in that
+  step.
+- **Counted:** every other cell goes down or up by one or stays, as its
+  material's record says for a block with the event and for one without.
+  The table decides where the event is.
+- **Turned:** a count asked to go below 0 or above 31 makes the cell the
+  record's other material, and it then starts as that material's record
+  says. A record that names the material itself there leaves the cell at
+  its bound. This is how a rule uses the bits: a fire whose life has run
+  out is smoke, wood whose fuel is gone is fire.
+- **A rule can not look at them.** The address has the materials and
+  three bits. A rule sees a count only when it has run out. Programs
+  can: CIN reads a cell's five bits and COUT writes them.
+- **One event a block:** its four cells count on the same events.
+
+### 16.4 The three more bits and the generator
+
+Each of the address's bits 12, 13 and 14 is one of four things, two bits
+of CSEL for each (bits 0-1 for bit 12, 2-3 for 13, 4-5 for 14):
+
+| CSEL | The bit is |
+|---|---|
+| 0 | a coin: set half the time |
+| 1 | a rare bit: set one time in 2^n, n from CRATE (0-7; bits 0-2 for bit 12, 4-6 for 13, 8-10 for 14) |
+| 2 | the step's cut: 0, or 1 for the cut a cell on |
+| 3 | the step's flag, from the CSTEP that runs it |
+
+The flag makes a pass of another kind: half of a table can be the rules
+of a step, the other half rules for the liquids only.
+
+**The generator** is 32 bits and goes on once for every block, in the
+order of the walk: `x ^= x << 13; x ^= x >> 17; x ^= x << 5`. Byte j of
+the new x belongs to the address's bit 12 + j: its bit 7 is the coin,
+and its low n bits all being 0 is the rare bit. Bits 24-28 are the
+random bits a cell born in this block gets, the same for all four.
+CSEED reads and writes it, so a run started again from the same seed
+and grid is the same every time. MRESET sets it to `$2545F491`. Written
+0 it stays 0: every coin 0, every rare bit 1.
+
+### 16.5 A step
+
+- **Cut 0:** the blocks are lines 0 and 1, 2 and 3, ...; in them cells 0
+  and 1, 2 and 3, ...
+- **Cut 1:** lines 1 and 2, 3 and 4, ...; cells 1 and 2, 3 and 4, ... The
+  region's first and last line, and every line's first and last cell,
+  are in no block of this cut and stay as they are.
+- **Every block's result comes from the cells as they were before the
+  step:** a cell is in one block only.
+- **CCHANGED** counts the blocks in which a byte changed.
+
+A grain moves at most one cell a step, and only inside its block, so
+steps take the two cuts in turn. A CSTEP of several steps does that
+itself.
+
+### 16.6 Commands
+
+u is the fourth field of a wide form ([5.3](#53-wide-forms)).
+
+| Form | Name | Operation |
+|---|---|---|
+| wide `$31` | CSTEP | steps the region at the word Pd points at (d 1-4) n times. n is `(t << 4) \| u`, 1-255; 0 is 256. s bit 0: the first step's cut, the cuts then in turn; s bit 1: the flag; s bits 2-3 must be 0. Afterwards MCOND is FCMP's of the changed blocks against 0: equal (`$02`, nothing changed) or greater (`$04`) |
+| wide `$32` | CSET | cell register d = n, n being `(s << 8) \| (t << 4) \| u`: 0 CWORDS, 1 CPAIRS, 2 CSTRIDE (each 1-4,095; 0 is 4,096), 3 CSEL (6 bits), 4 CRATE (bits 0-2, 4-6, 8-10). d above 4: reserved |
+| wide `$33` | CIN | Fd = a part of the cell int(Ft) bytes on from the word Ps points at (s 1-4). u says which: 0 its material (0 to 7), 1 the whole byte (0 to 255), 2 its five bits (0 to 31). int() as PIDX's, with PIDX's flags. The value is exact |
+| wide `$34` | COUT | that part of that cell = Fd, the rest of the byte kept. Fd is converted as PIDX converts and held to what the part holds: beyond it the bound, and invalid |
+
+```
+        ldz #$31 * 2        ; CSTEP (Z = the offset from $FFDF200)
+        lda #$10            ; the region at P1; the first cut 0, no flag
+        sta [wide],z
+        inz
+        lda #$02            ; two steps
+        sta [wide],z
+```
+
+- **All four are queued** like any command and may stand in a program,
+  so a program can step several regions, loop over them, and jump past
+  what a quiet one does not need (PJUMP on equal).
+- **CSTEP waits** until nothing is on its way any more, as MLOAD does,
+  and nothing else starts until its last step is done. It is one command
+  to MPLIMIT.
+- **MPABORT** takes effect after the CSTEP that is running. **MRESET**
+  takes effect at once, and the region is then partly stepped: every
+  block the old one or the new.
+- **Reserved:** a pointer number of 0 or above 4, s bits 2-3 of a CSTEP,
+  a CSET to a register above 4, u of 3 or more in CIN and COUT (MSTATUS
+  bit 3; in a program MPERR 4).
+- **CIN and COUT are how a program meets the cells:** a particle asks
+  what it would land on, and leaves a grain where it stops. PIDX gives a
+  line's pointer and Ft the cell in the line; with rounding toward minus
+  infinity both are floors.
+
+### 16.7 The cell page (`$020-$05F`)
+
+| Offset | Name | |
+|---|---|---|
+| `$020-$021` | CTPTR | the table's entry, 15 bits, that CTDATA writes and reads. Writing either byte starts CTDATA at an entry's first byte |
+| `$024-$027` | CTDATA | write: an entry's four bytes, low first; with the fourth the entry is written (its low 18 bits) and CTPTR goes on by one. All four addresses are one port. Read: the entry at CTPTR, byte by byte, no side effect |
+| `$028-$02B` | CSEED | the generator |
+| `$02C-$02D` | CCHANGED | read: the blocks the last CSTEP changed, over all its steps. 16 bits; it stays at 65,535 |
+| `$030-$031` | CWORDS | read: as CSET left it. After MRESET 40 |
+| `$032-$033` | CPAIRS | read. After MRESET 50 |
+| `$034-$035` | CSTRIDE | read. After MRESET 40 |
+| `$036-$037` | CSEL | read. After MRESET `$10`: a coin, a coin, a rare bit |
+| `$038-$039` | CRATE | read. After MRESET `$444`: 1 in 16 |
+| `$040-$05F` | | the eight materials' records, four bytes each ([16.3](#163-the-five-bits)) |
+
+Write CTPTR, CTDATA, CSEED and the records while the unit is idle, as
+the vertex page. The offsets between read 0.
+
+### 16.8 Timing
+
+| | Clocks |
+|---|---|
+| a CSTEP | 3, and its steps |
+| a step, cut 0 | CWORDS x CPAIRS x 4 + 17 |
+| a step, cut 1 | CWORDS x (CPAIRS - 1) x 4 + 17; with one pair of lines, which has no block of this cut: 4 |
+| CSET | 1 |
+| CIN | 1 to start; Fd ready after 6 |
+| COUT, the whole byte | 4, and nothing else starts in them |
+| COUT, a part of the byte | 6: the byte is read first |
+
+- **A step costs the same whatever the cells do,** and four clocks for
+  two blocks: the unit reads a word of each of a pair's two lines and
+  writes both back through the memory's one port.
+- **An EIN does not start two clocks after a CIN:** CIN's read goes out
+  in that clock. It starts a clock later.
+- **A COUT is a store** to what comes after it: an EIN or a CIN gets
+  what it wrote.
+
+| A grid | A step, the two cuts' mean | Steps in a 60th of a second |
+|---|---|---|
+| 160 x 100 | 7,937 clocks, 0.196 ms | 85 |
+| 320 x 200 | 31,857 clocks, 0.787 ms | 21 |
+| 256 x 256 | 32,657 clocks, 0.806 ms | 20 |
+
+On a MEGA65 R6, [`demo/cells/`](demo/cells/README.md) steps 160 x 100
+cells twice a frame in 0.39 ms; bringing that grid to the screen by DMA
+takes several times as long.
+
+### 16.9 What software has to mind
+
+- **Load the table and the records before the first CSTEP.** Neither is
+  cleared when the core starts.
+- **Give the grid a ring of something that does not move.** Cut 1 leaves
+  the region's outermost cells alone, cut 0 does not: a material the
+  rules never move, all round, keeps grains from piling against an edge
+  that half the steps ignore.
+- **Take the cuts in turn across commands too.** A CSTEP of an even
+  number of steps ends on the cut it did not start with, so the next one
+  starts with the same s bit 0. Steps of one kind (the flag) take their
+  own turns.
+- **A grid by columns** suits the MEGA65's screen, where a DMA job with
+  a destination step of 8 is one column of pixels. Its table is the
+  rows' table with b and c changed over in the address and in the entry
+  (`cellunit.py`'s `table(rule, by_columns=True)`).
+- **The window shows a region while it is stepped.** A read of the grid
+  during a CSTEP gets some blocks old and some new. Wait for the unit
+  before copying a grid out, and before writing one.
+- **A long CSTEP holds everything behind it.** 256 steps of 160 x 100
+  cells are 50 ms. The queue is 16 commands as ever.

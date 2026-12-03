@@ -1,9 +1,13 @@
 #!/bin/zsh
 # Builds the M65-MCP's board test: an mcpgen script (the bench's kind) as
 # records for mcptest.prg, and the values its reads must return.
-#   src/mcp/demo/build.sh [outdir] [seed] [commands]      defaults: out, 1, 3000
-# MCP_STAGE=n: the model's stage (mcp_model.h; default 6: MCP-4 stage 1, what
-# mcp.vhdl is), as the bench's. For a released v1.x core (MCP-3): MCP_STAGE=5.
+#   src/mcp/demo/build.sh [outdir] [seed] [commands]      defaults: out, 1, 2500
+# (the player takes 65,535 records: with the cell unit's commands in a script,
+# 3,000 commands are more than that for one seed in four, 2,500 for none of
+# twelve tried)
+# MCP_STAGE=n: the model's stage (mcp_model.h; default 7: MCP-4 with its cell
+# unit, what mcp.vhdl is), as the bench's. For a released v1.x core (MCP-3):
+# MCP_STAGE=5; for MCP-4's first stage alone: 6.
 # Needs src/mcp/sim/fetch.sh run once (the model is built on SoftFloat).
 set -e
 here=${0:A:h}
@@ -15,7 +19,7 @@ build=Linux-ARM-VFPv2-GCC
 mkdir -p $out
 cc -std=gnu99 -O2 -Wall -I$sf/source/include -I$src/mcp/model -o $out/mcpgen \
    $src/mcp/model/mcpgen.c $src/mcp/model/mcp_model.c $sf/build/$build/softfloat.a
-$out/mcpgen ${2:-1} ${3:-3000} ${MCP_STAGE:-6} > $out/script.txt
+$out/mcpgen ${2:-1} ${3:-2500} ${MCP_STAGE:-7} > $out/script.txt
 # records: type (1 W, 2 R, 3 I), offset low, high, value; the overrun test
 # (O, the bench's: 40 divides at the DMA's rate) is left out
 python3 -I - $out <<'PY'

@@ -1,6 +1,6 @@
 # M65-MCP SDK examples
 
-Seven small programs that use the MCP from an ordinary MEGA65 program:
+Eight small programs that use the MCP from an ordinary MEGA65 program:
 LOAD one, RUN it, read its results on the screen, and you are back in
 BASIC 65. The hardware they use is described in
 [`../REFERENCE.md`](../REFERENCE.md).
@@ -14,6 +14,7 @@ BASIC 65. The hardware they use is described in
 | [`async.asm`](async.asm) | the unit works while the CPU goes on: a register read too early (the old value), 64 divides by a DMA job (the queue overruns, 35 are dropped), and the same with MSTATUS heeded |
 | [`basic.bas`](basic.bas) | the MCP from BASIC 65, with POKE and PEEK only |
 | [`state.asm`](state.asm) | MCP-4 only (MVER `$04`; on an older core it says so): numbers written into the state memory through the window, a program that goes over them with a pointer and a loop (EIN, EOUT, PSET, PCNT, PLOOP), results loaded back |
+| [`cells.asm`](cells.asm) | MCP-4's cell unit only (on a core without it, it says so): a table of 32 rules for sand that falls, loaded entry by entry; three grains put into 8 x 8 cells with COUT, each with a number in its five bits; twelve steps by one CSTEP; CIN and CCHANGED read back where they are |
 
 What each prints is in [`expected/`](expected/). Those numbers were checked
 against an FP32 calculation done apart from the MCP and its model.
@@ -27,12 +28,12 @@ acme -f cbm -I ../include -o scalar.prg scalar.asm
 ```
 
 Then load `scalar.prg` on a MEGA65 with an M65-MCP core and RUN it.
-`run.py` does that for all seven over the USB JTAG link and compares each
+`run.py` does that for all eight over the USB JTAG link and compares each
 screen with `expected/`, or does it in Xemu (its `mcp` branch, which has
 the MCP: [`../demo/xemu.py`](../demo/xemu.py)):
 
 ```
-python3 -I src/mcp/sdk/run.py              # all seven, on the board (--bit file: the core to load)
+python3 -I src/mcp/sdk/run.py              # all eight, on the board (--bit file: the core to load)
 python3 -I src/mcp/sdk/run.py program --show
 python3 -I src/mcp/sdk/run.py --xemu       # no board
 ```

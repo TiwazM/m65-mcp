@@ -27,9 +27,12 @@ The MEGA65 Mathematics Coprocessor.
   is in `mcp.vhdl`, checked in simulation and on a MEGA65 R6, and in
   the reference (its section 15) with an SDK example, and two programs
   run on it on the MEGA65 (`demo/particles/`, `demo/smoke/`). Its cell
-  unit is specified, in the model (stage 7) and in VHDL, checked in
-  simulation and on a MEGA65 R6 in a trial core that meets timing. No released core has MCP-4 yet: v1.2 is
-  MCP-3.
+  unit (a grid of cells that the unit steps by a table of rules a
+  program loads) is in the model (stage 7) and in VHDL, checked in
+  simulation and on a MEGA65 R6 in a trial core that meets timing, in
+  the reference (its section 16) with an SDK example, and in Xemu; a
+  demo runs on it (`demo/cells/`). No released core has MCP-4 yet: v1.2
+  is MCP-3.
 - **What is known to be wrong:** [`ISSUES.md`](ISSUES.md).
 
 MCP-1 is built and checked in simulation and on a MEGA65 R6 (board test:
@@ -54,7 +57,7 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 |---|---|
 | `../vhdl/mcp.vhdl` | the unit: the registers, the command queue, the three issue paths, programs and the wide forms (MCP-2 stages 1 and 2), the scoreboard (stage 3a), vectors and matrices: the M bank, the temporaries, the micro-operation ROM and sequencer (stage 3b), the core |
 | `../vhdl/mcp_fpu.vhdl` | the arithmetic core: IEEE binary32, three units (MCP-2 stage 3a): the multiply-add pipeline, the short unit, the iterative unit |
-| `model/mcp_model.c`, `.h` | the reference: Berkeley SoftFloat 3e plus what SoftFloat lacks (min/max, fixed point, int16, classes, constants), and the unit's state command by command. Its stage 6 is MCP-4's first stage, its stage 7 the cell unit as specified, which no hardware has |
+| `model/mcp_model.c`, `.h` | the reference: Berkeley SoftFloat 3e plus what SoftFloat lacks (min/max, fixed point, int16, classes, constants), and the unit's state command by command. Its stage 6 is MCP-4's first stage, its stage 7 that with the cell unit, what `mcp.vhdl` is |
 | `model/mcpcheck.c` | checks the model against TestFloat and the host's floating point |
 | `model/mcpvec.c` | test vectors for the core, with the model's results |
 | `model/mcpgen.c` | random bus scripts for the whole unit, with the model's state at each checkpoint |
@@ -78,7 +81,7 @@ does: 73 clocks a vertex unlit, 90 lit. The MCP is now 12,740 LUTs.
 | `demo/room/` | a Christmas living room to walk about in: a raycaster with textured walls, floor, ceiling and things, whose arithmetic the MCP does and whose programs store ready DMA jobs; 50 or 60 frames a second ([its README](demo/room/README.md)) |
 | `demo/particles/` | MCP-4's first program: 255 particles (balls, a rope bridge, a cloth, soft and rigid bodies) and a hand that pushes, holds and tears; the MCP does the dynamics in its state memory, the 45GS02 finds the pairs that may touch; 50 or 60 frames a second ([its README](demo/particles/README.md)) |
 | `demo/smoke/` | MCP-4's second: smoke as a fluid on 64 x 64 cells of four FP32, the state memory's 128 KB; every pass a looped MCP program, the picture the MCP's own; 25 or 30 steps a second ([its README](demo/smoke/README.md)) |
-| `demo/cells/` | MCP-4's cell unit at work: sand, water, oil, wood, fire and smoke on 160 x 100 cells, stepped by one command from a table of rules the program loads; a brush to paint with; 50 or 60 frames a second. For the trial core with the cell unit ([its README](demo/cells/README.md)) |
+| `demo/cells/` | MCP-4's cell unit at work: sand, water, oil, wood, fire and smoke on 160 x 100 cells, stepped by one command from a table of rules the program loads; a brush to paint with; 50 or 60 frames a second. For the trial core with the cell unit, or Xemu ([its README](demo/cells/README.md)) |
 
 ## Running the checks
 
