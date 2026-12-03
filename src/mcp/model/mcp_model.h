@@ -176,7 +176,7 @@ typedef struct {
     uint32_t cattr[8];              /* the materials' records (kept too) */
     uint16_t cset[MCPC_NSET];       /* CWORDS, CPAIRS, CSTRIDE (0: 4,096), CSEL, CRATE */
     uint32_t cgen;                  /* the generator (CSEED) */
-    uint32_t cchanged;              /* the blocks the last CSTEP changed (24 bits, staying at the top) */
+    uint32_t cchanged;              /* the blocks the last CSTEP changed (16 bits, staying at the top) */
     uint16_t ctptr;                 /* CTPTR */
     uint8_t  ctbuf[4];              /* CTDATA: the entry being collected */
     int      ctn;

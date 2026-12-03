@@ -792,9 +792,9 @@ The cell page, `$020-$05F`, which is reserved now:
 | Offset | Name | |
 |---|---|---|
 | `$020-$021` | CTPTR | the table's entry (15 bits) that CTDATA writes and reads. Writing it starts CTDATA at an entry's first byte |
-| `$024-$027` | CTDATA | write: an entry's four bytes, low first; with the fourth the entry is written and CTPTR goes on. All four addresses are one port. Read: the entry at CTPTR, no side effect |
+| `$024-$027` | CTDATA | write, while the unit is idle: an entry's four bytes, low first; with the fourth the entry is written and CTPTR goes on. All four addresses are one port. Read: the entry at CTPTR, no side effect |
 | `$028-$02B` | CSEED | the generator: read it, or write it while the unit is idle |
-| `$02C-$02E` | CCHANGED | read: the blocks the last CSTEP changed, over all its steps (24 bits, staying at the top) |
+| `$02C-$02D` | CCHANGED | read: the blocks the last CSTEP changed, over all its steps (16 bits, staying at 65,535) |
 | `$030-$039` | | read: CWORDS, CPAIRS, CSTRIDE, CSEL and CRATE as CSET left them, two bytes each |
 | `$040-$05F` | | the eight materials' records, four bytes each: read, or write while the unit is idle |
 
@@ -842,8 +842,27 @@ for.
 - **The stages before it are untouched:** 56 random scripts of 20,000
   commands, eight for each of the stages 0 to 6, are identical from the
   model before and after.
-- **Not done:** `mcpgen`'s random scripts for stage 7. They come before
-  the VHDL.
+- **Random scripts** (`mcpgen` at stage 7): the cell commands by every
+  path, in and out of programs; tables, records and the generator
+  written and read back; regions at all four pointers; both cuts, the
+  flag, every kind of address bit. Regions are small there, so that a
+  CSTEP is some hundreds of clocks; the registers' whole width, a
+  register at 0 (4,096), any number of steps, the region MRESET leaves
+  and a count that fills CCHANGED each have a place of their own in a
+  script. 20,000 commands are about 370,000 lines with 220,000 reads.
+  The scripts for the stages 0 to 6 are the same as before, line for
+  line.
+- **Planted bugs** (`python3 -I mcp4/cellbugs.py`): 58 ways of getting
+  the unit wrong, each put into the model in turn; a script from the
+  wrong model must differ from the right one's. All 58 are told by
+  eight scripts of 20,000 commands, 56 of them by every one; three
+  scripts of 4,000, the size a board run has, tell 56. The first run
+  let four through:
+  two were no bugs (the changed text did the same), one needed a
+  register at 0, and one needed more changed blocks than a count of 24
+  bits could ever be given in a test. CCHANGED is 16 bits since, and
+  the scripts fill it. COUT's flags got a place of their own too: among
+  other commands' flags they were told by three scripts of eight.
 
 ### At work: materials
 
@@ -953,10 +972,8 @@ As stage 1 was, each before the next:
 
 1. **The model's stage 7: done,** against the definition ("In the
    model").
-2. **`mcpgen`:** random tables and records, regions (small, at the
-   memory's end, one over another), CSTEPs with both cuts and the flag,
-   CIN and COUT at places PIDX made, in and out of programs. Planted
-   bugs, all to be caught.
+2. **`mcpgen`'s scripts and the planted bugs: done** ("In the model").
+   The bugs will be planted in the VHDL again.
 3. **The VHDL in nvc** against the model: the random scripts, and the
    workloads' state and clocks.
 4. **A core, its timing and size; the board:** the scripts and the
@@ -1071,8 +1088,8 @@ As for MCP-1 to MCP-3:
    at 64 x 64 ([`demo/smoke/`](demo/smoke/README.md)): a step is 29.7 ms
    there against the model's 29.6, every second frame.
 3. **The cell unit: specified, and in the model** ("Stage 3"), with two
-   workloads on it. Next `mcpgen`'s random scripts, then the VHDL, the
-   board, Xemu, and a demo.
+   workloads on it and the random scripts that will check it. Next the
+   VHDL, the board, Xemu, and a demo.
 4. **Later, if measurements ask:** pairs found in hardware (decision 5:
    PARTICLES' 3.7 ms a frame on the 45GS02 do not ask), a reciprocal
    square root (decision 8), more registers, the memory's second port for

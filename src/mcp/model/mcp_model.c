@@ -412,7 +412,7 @@ static void cell_step(mcp_state *s, uint32_t p, int cut, int flag)
                 changed |= now[j] != old[j];
             }
             for (int j = 0; j < 4; j++) s->vout[at[j]] = now[j];
-            if (changed && s->cchanged < 0xFFFFFF) s->cchanged++;
+            if (changed && s->cchanged < 0xFFFF) s->cchanged++;
         }
 }
 
@@ -879,7 +879,7 @@ uint8_t mcp_vreg_read(const mcp_state *s, int off)
             if (off <= 0x21) return (uint8_t)(s->ctptr >> (8 * (off & 1)));
             if (off >= 0x24 && off <= 0x27) return (uint8_t)(s->ctab[s->ctptr] >> (8 * (off & 3)));
             if (off >= 0x28 && off <= 0x2B) return (uint8_t)(s->cgen >> (8 * (off & 3)));
-            if (off >= 0x2C && off <= 0x2E) return (uint8_t)(s->cchanged >> (8 * (off - 0x2C)));
+            if (off >= 0x2C && off <= 0x2D) return (uint8_t)(s->cchanged >> (8 * (off - 0x2C)));
             if (off >= 0x30 && off <= 0x39) return (uint8_t)(s->cset[(off - 0x30) >> 1] >> (8 * (off & 1)));
             if (off >= 0x40) return (uint8_t)(s->cattr[(off - 0x40) >> 2] >> (8 * (off & 3)));
         }

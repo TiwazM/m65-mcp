@@ -10,7 +10,8 @@
  * uploads through VINDATA, the vertex registers, VIN, VOUT, VOUTC, VNEXT,
  * VPASS, VEND by every path, the result buffer read through its window,
  * 5 + VCLIP and PSKIP (the default; PSKIP mostly in programs, where it
- * acts). Stage
+ * acts), 6 + MCP-4's stage 1 (the state memory, the pointers, loops and
+ * jumps), 7 + MCP-4's cell unit (below, "the cell unit"). Stage
  * 1 adds programs: loaded through MPLOAD (now and then cut off by
  * MPLOADRST), read back through MPREAD, run by PRUN (the memory-form window
  * or the stream) with random counts and MPLIMIT values; the checkpoints read
@@ -138,6 +139,54 @@ static int mcp4_wide(int *regs, int *r2, int at)
 }
 static int cur_entry = -1;                  /* the entry a program's command is being made for */
 
+/* ---- (stage 7) the cell unit ----
+ * Regions are kept small, so that a CSTEP is some hundreds of clocks: 1-6
+ * words a line, 1-6 pairs of lines, a line every 6-12 words (never lines
+ * over one another), 1-4 steps. Three of the eight materials are this
+ * script's: the cells written through the window are of them, and so is
+ * what the table makes of them, whose 648 entries for them are loaded at the
+ * start; what else is in the memory finds entries that are 0 or were
+ * written later. */
+static int mats[3];
+static uint32_t cell_entry(void)
+{
+    uint32_t e = (uint32_t)mats[R(3)] | (uint32_t)mats[R(3)] << 3 | (uint32_t)mats[R(3)] << 6 | (uint32_t)mats[R(3)] << 9;
+    if (R(12) == 0) e = R(0x1000);                        /* (now and then any materials) */
+    return e | (R(10) ? R(24) : R(32)) << 12 | R(2) << 17 | rnd32() << 18;   /* (the bits above 17 are not kept) */
+}
+static uint32_t cell_record(void)
+{
+    uint32_t r = rnd32();
+    if (R(3)) r = (r & ~0x77000u) | (uint32_t)mats[R(3)] << 12 | (uint32_t)mats[R(3)] << 16;
+    return r;
+}
+static int cell_byte(void) { return (int)((uint32_t)mats[R(3)] | R(32) << 3); }
+
+/* a cell wide form with arguments that mostly make sense */
+static int cell_wide(int *regs, int *r2)
+{
+    int op = MCPW_CSTEP + (int)R(4);
+    switch (op) {
+    case MCPW_CSTEP:                                      /* a pointer's region; now and then one there is not, or a bit too many */
+        *regs = (int)((R(12) ? 1 + R(4) : R(16)) << 4 | (R(20) ? R(4) : R(16)));
+        *r2 = 1 + (int)R(4);
+        break;
+    case MCPW_CSET: {
+        int d = R(12) ? (int)R(5) : (int)R(16), n = (int)R(4096);
+        if (d <= MCPC_PAIRS) n = 1 + (int)R(6);
+        else if (d == MCPC_STRIDE) n = 6 + (int)R(7);
+        *regs = d << 4 | n >> 8;
+        *r2 = n & 255;
+        break;
+    }
+    default:                                              /* CIN, COUT: any register, mostly a pointer and a part there are */
+        *regs = (int)(R(16) << 4 | (R(12) ? 1 + R(4) : R(16)));
+        *r2 = (int)(R(16) << 4 | (R(12) ? R(3) : R(16)));
+        break;
+    }
+    return op;
+}
+
 /* (stage 4) a vertex register form (stage 5: VCLIP too) */
 static int vertex_reg(void)
 {
@@ -195,6 +244,17 @@ static int cmd_bytes(uint8_t *b, int for_prog)
         b[0] = 0x90; b[1] = MCPW_PSKIP; b[2] = (uint8_t)(R(3) ? 1u << R(8) : (uint32_t)regs);
         b[3] = (uint8_t)(R(16) << 4);
         return 4;
+    }
+    if (stage >= 7 && R(6) == 0) {                         /* (stage 7: the cell unit's, by every path) */
+        int r2 = 0;
+        b[0] = 0x90; b[1] = (uint8_t)cell_wide(&regs, &r2); b[2] = (uint8_t)regs; b[3] = (uint8_t)r2;
+        return 4;
+    }
+    if (stage >= 7 && R(14) == 0) {                        /* (and a small whole number: a place in a line, a material) */
+        v = R(3) ? R(48) : R(300);
+        b[0] = 0x80 + 12; b[1] = (uint8_t)regs;            /* FILD */
+        for (int k = 0; k < 4; k++) b[2 + k] = (uint8_t)(v >> (8 * k));
+        return 6;
     }
     if (stage >= 6 && R(5) == 0) {                         /* (stage 6: MCP-4's wide forms, by every path) */
         int r2 = (int)R(256);
@@ -286,6 +346,61 @@ static void checkpoint(void)
                 Rd(0x800 + ((at + k) & 2047), mcp_window_read(&m, (at + k) & 2047));
         }
     }
+    if (stage >= 7) {                                     /* the cell page, and one pointer's region */
+        static const int regs[] = {0x20, 0x21, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E};
+        for (int k = 0; k < 13; k++) Rd(regs[k], mcp_vreg_read(&m, regs[k]));   /* ($02E: nothing there) */
+        for (int k = 0x30; k < 0x3A; k++) Rd(k, mcp_vreg_read(&m, k));
+        for (int k = 0x40; k < 0x60; k++) Rd(k, mcp_vreg_read(&m, k));
+        const int words = m.cset[MCPC_WORDS], lines = 2 * m.cset[MCPC_PAIRS], stride = m.cset[MCPC_STRIDE];
+        const uint32_t p = m.p[1 + R(4)];
+        for (int li = 0; li < lines; li++)
+            for (int k = 0; k < 4 * words; k++) {
+                int at = (int)((4 * (p + (uint32_t)(li * stride)) + (uint32_t)k) & 0x1FFFF);
+                if (k == 0 || !(at & 2047)) {
+                    W(0x00E, at >> 11);
+                    mcp_vreg_write(&m, 0x0E, (uint8_t)(at >> 11));
+                }
+                Rd(0x800 + (at & 2047), mcp_window_read(&m, at & 2047));
+            }
+    }
+}
+
+/* (stage 7) a wide form through its window, now */
+static void wide_now(int op, int regs, int r2)
+{
+    before_cmd();
+    W(0x200 + op * 2, regs);
+    W(0x200 + op * 2 + 1, r2);
+    wbuf = (uint8_t)regs;
+    mcp_exec_wide(&m, op, regs, r2);
+    since_wait++;
+}
+static void cset_now(int d, int n) { wide_now(MCPW_CSET, d << 4 | n >> 8, n & 255); }
+static void mem_now(int mf, int d, uint32_t v)            /* a memory form through its window, now */
+{
+    const int a = 0x400 + mf * 64 + d * 4;
+    for (int b = 0; b < 3; b++) { mbuf[b] = (uint8_t)(v >> (8 * b)); W(a + b, mbuf[b]); }
+    before_cmd();
+    W(a + 3, (int)(v >> 24));
+    mcp_exec(&m, 0x80 + mf, d << 4, v);
+    since_wait++;
+}
+static void reg32(int a, uint32_t v)
+{
+    for (int k = 0; k < 4; k++) { W(a + k, (int)(v >> (8 * k))); mcp_vreg_write(&m, a + k, (uint8_t)(v >> (8 * k))); }
+}
+static void ctptr(int at)
+{
+    W(0x20, at & 255); mcp_vreg_write(&m, 0x20, (uint8_t)at);
+    W(0x21, at >> 8); mcp_vreg_write(&m, 0x21, (uint8_t)(at >> 8));
+}
+/* (stage 7) after MRESET the region is 160 x 100 cells: a small one at once */
+static void cells7(void)
+{
+    if (stage < 7) return;
+    cset_now(MCPC_WORDS, 1 + (int)R(6));
+    cset_now(MCPC_PAIRS, 1 + (int)R(6));
+    cset_now(MCPC_STRIDE, 6 + (int)R(7));
 }
 
 /* (stage 6) programs loop: a limit that ends them in a time the bench has */
@@ -308,6 +423,7 @@ static void load_program(void)
     m.mpptr = (uint16_t)(at & 511);
     int swapped = -1;                                     /* (the regs of an FXCHG just loaded) */
     int newptr = 0, compared = 0;                         /* (stage 6: a pointer just written; an FCMP just loaded) */
+    int celled = 0, cellregs = 0, cellr2 = 0;             /* (stage 7: a CSTEP, CIN or COUT just loaded) */
     for (int i = 0; i < len; i++) {
         uint8_t b[6];
         cur_entry = at + i;
@@ -324,7 +440,20 @@ static void load_program(void)
             b[3] = (uint8_t)(b[1] == MCPW_VOUT ? R(8) << 5 | (uint32_t)newptr
                              : R(4) << 4 | R(4) << 2 | (uint32_t)(newptr - 1));
             if (b[1] == MCPW_VOUT) b[2] = (uint8_t)(R(2) << 4 | R(16));     /* (FP32 or its top half) */
+            if (stage >= 7 && R(2)) {                     /* (stage 7: or a step of its region, or a cell of it) */
+                b[1] = (uint8_t)(MCPW_CSTEP + (R(3) ? 2 + R(2) : 0));
+                b[2] = (uint8_t)(b[1] == MCPW_CSTEP ? (uint32_t)newptr << 4 | R(4) : R(16) << 4 | (uint32_t)newptr);
+                b[3] = (uint8_t)(b[1] == MCPW_CSTEP ? 1 + R(3) : R(16) << 4 | R(3));
+            }
             n = 4;
+        } else if (stage >= 7 && celled && R(3)) {        /* (stage 7: right after a CSTEP, a jump on what it left in MCOND; */
+            int e = at + i - 6 + (int)R(14);              /*  right after a COUT or a CIN, the same cell again, or what CIN read) */
+            if (e < 0) e = 0;
+            if (e > 511) e = 511;
+            b[0] = 0x90; n = 4;
+            if (celled == MCPW_CSTEP) { b[1] = MCPW_PJUMP; b[2] = (uint8_t)((2u << R(2)) << 4 | (uint32_t)e >> 8); b[3] = (uint8_t)e; }
+            else if (celled == MCPW_CIN && R(2)) { b[0] = MCP_FADD; b[1] = (uint8_t)(R(16) << 4 | (uint32_t)cellregs >> 4); n = 2; }
+            else { b[1] = (uint8_t)(R(2) ? MCPW_CIN : MCPW_COUT); b[2] = (uint8_t)(R(16) << 4 | (cellregs & 15)); b[3] = (uint8_t)(cellr2 & 0xF0) | (uint8_t)R(3); }
         } else if (stage >= 6 && compared && R(3)) {      /* (and right after an FCMP, a jump on it) */
             int e = at + i - 6 + (int)R(14);
             if (e < 0) e = 0;
@@ -333,6 +462,8 @@ static void load_program(void)
             n = 4;
         }
         newptr = 0;
+        celled = n == 4 && b[0] == 0x90 && b[1] >= MCPW_CSTEP && b[1] <= MCPW_COUT && b[1] != MCPW_CSET ? b[1] : 0;
+        cellregs = b[2]; cellr2 = b[3];
         if (n == 4 && b[0] == 0x90 && (b[1] == MCPW_PGET || b[1] == MCPW_PIDX) && b[2] >> 4 >= 1 && b[2] >> 4 <= 4)
             newptr = b[2] >> 4;
         if (n == 6 && b[0] == 0x80 + MCPM_PSET && b[1] >> 4)
@@ -367,6 +498,41 @@ static void read_program(void)
     }
 }
 
+/* (stage 7) once a script: more blocks changed in one CSTEP than CCHANGED holds. Materials 0 and 1
+ * whose five bits count up and down and turn each into the other, their 128 entries cleared, a
+ * region of 8 lines of 256 cells cleared, 256 steps: every block changes in every step. Then the
+ * records, the entries and a small region again. */
+static void full7(void)
+{
+    I();
+    reg32(0x40, 2u << 8 | 2u << 10 | 0u << 12 | 1u << 16);         /* 0: one more; at 31 it is 1 */
+    reg32(0x44, 1u << 8 | 1u << 10 | 0u << 12 | 1u << 16);         /* 1: one less; at 0 it is 0 */
+    for (int k = 0; k < 128; k++) {
+        ctptr((k & 1) | (k >> 1 & 1) << 3 | (k >> 2 & 1) << 6 | (k >> 3 & 1) << 9 | (k >> 4) << 12);
+        reg32(0x24, (uint32_t)((k & 1) | (k >> 1 & 1) << 3 | (k >> 2 & 1) << 6 | (k >> 3 & 1) << 9));
+    }
+    const uint32_t p = m.p[1];
+    for (int li = 0; li < 8; li++)
+        for (int k = 0; k < 256; k++) {
+            int at = (int)((4 * (p + (uint32_t)(li * 64)) + (uint32_t)k) & 0x1FFFF);
+            if (k == 0 || !(at & 2047)) { W(0x00E, at >> 11); mcp_vreg_write(&m, 0x0E, (uint8_t)(at >> 11)); }
+            W(0x800 + (at & 2047), 0);
+            mcp_window_write(&m, at & 2047, 0);
+        }
+    cset_now(MCPC_WORDS, 64); cset_now(MCPC_PAIRS, 4); cset_now(MCPC_STRIDE, 64);
+    wide_now(MCPW_CSTEP, 1 << 4, 0);
+    I();
+    for (int a = 0x28; a < 0x2E; a++) Rd(a, mcp_vreg_read(&m, a));
+    Rd(0x106, m.mcond);
+    if (m.cchanged != 0xFFFF) fprintf(stderr, "mcpgen: the full count was not reached (%u)\n", (unsigned)m.cchanged);
+    for (int k = 0; k < 2; k++) reg32(0x40 + 4 * k, cell_record());
+    for (int k = 0; k < 128; k++) {
+        ctptr((k & 1) | (k >> 1 & 1) << 3 | (k >> 2 & 1) << 6 | (k >> 3 & 1) << 9 | (k >> 4) << 12);
+        reg32(0x24, R(3) ? cell_entry() : 0);
+    }
+    cells7();
+}
+
 int main(int argc, char **argv)
 {
     long seed = argc > 1 ? atol(argv[1]) : 1, ncmd = argc > 2 ? atol(argv[2]) : 4000;
@@ -376,9 +542,22 @@ int main(int argc, char **argv)
     m.sbits = stage >= 6 ? 17 : 0;                        /* (MCP-4: the state memory is 128 KB) */
     mcp_reset(&m);
     limit6();
+    if (stage >= 7) {                                     /* this script's materials; their entries; the records */
+        mats[0] = (int)R(8);
+        do mats[1] = (int)R(8); while (mats[1] == mats[0]);
+        do mats[2] = (int)R(8); while (mats[2] == mats[0] || mats[2] == mats[1]);
+        for (int x = 0; x < 8; x++)
+            for (int k = 0; k < 81; k++) {
+                ctptr(mats[k % 3] | mats[k / 3 % 3] << 3 | mats[k / 9 % 3] << 6 | mats[k / 27] << 9 | x << 12);
+                reg32(0x24, cell_entry());
+            }
+        for (int k = 0; k < 8; k++) reg32(0x40 + 4 * k, cell_record());
+        cells7();
+    }
     checkpoint();
     for (long c = 0; c < ncmd; c++) {
-        int k = (int)R(stage >= 6 ? 142 : stage >= 4 ? 132 : stage >= 2 ? 120 : stage >= 1 ? 112 : 100);
+        if (stage >= 7 && c == ncmd / 2) full7();
+        int k = (int)R(stage >= 7 ? 156 : stage >= 6 ? 142 : stage >= 4 ? 132 : stage >= 2 ? 120 : stage >= 1 ? 112 : 100);
         int op, regs = (int)R(256);
         uint32_t v = pick();
         if (k < 38) {                                     /* a register form */
@@ -438,6 +617,7 @@ int main(int argc, char **argv)
             sqn = 0;
             since_wait = 0;
             limit6();
+            cells7();
         } else if (k < 102) {                             /* (stage 1) a program loaded */
             load_program();
         } else if (k < 108) {                             /* (stage 1) PRUN */
@@ -473,6 +653,7 @@ int main(int argc, char **argv)
             int r2 = (int)(R(16) << 4);
             if (stage >= 4 && R(3) == 0) wop = vertex_wide(&regs, &r2);
             if (stage >= 6 && R(3) == 0) { r2 = (int)R(256); wop = mcp4_wide(&regs, &r2, -1); }
+            if (stage >= 7 && R(3) == 0) wop = cell_wide(&regs, &r2);
             int a = 0x200 + wop * 2;
             if (R(10) || stage >= 6) {
                 wbuf = (uint8_t)regs;
@@ -534,11 +715,80 @@ int main(int argc, char **argv)
                     mcp_window_write(&m, off, (uint8_t)(w >> (8 * j)));
                 }
             }
-        } else {                                          /* (stage 6) a pointer's register */
+        } else if (k < 142) {                             /* (stage 6) a pointer's register */
             int a = 0x10 + (int)R(16);
             I();
             W(a, regs);
             mcp_vreg_write(&m, a, (uint8_t)regs);
+        } else if (k < 147) {                             /* (stage 7) cells of this script's materials through the */
+            I();                                          /*  window, where a pointer's region is */
+            int p = (int)(m.p[1 + R(4)] * 4 + R(12) * 4 * m.cset[MCPC_STRIDE]) & 0x1FFFF, n = 4 * (1 + (int)R(6));
+            for (int i = 0; i < n; i++) {
+                int at = (p + i) & 0x1FFFF, b = cell_byte();
+                if (i == 0 || !(at & 2047)) { W(0x00E, at >> 11); mcp_vreg_write(&m, 0x0E, (uint8_t)(at >> 11)); }
+                W(0x800 + (at & 2047), b);
+                mcp_window_write(&m, at & 2047, (uint8_t)b);
+            }
+        } else if (k < 150) {                             /* (stage 7) entries of the table: at one of this script's */
+            I();                                          /*  places or anywhere, a few in a row; now and then one cut off */
+            int at = R(2) ? (int)R(32768) : (int)((uint32_t)mats[R(3)] | (uint32_t)mats[R(3)] << 3 | (uint32_t)mats[R(3)] << 6
+                                                  | (uint32_t)mats[R(3)] << 9 | R(8) << 12);
+            ctptr(at);
+            for (int n = 1 + (int)R(4); n > 0; n--) reg32(0x24, R(4) ? cell_entry() : rnd32());
+            if (R(4) == 0) {
+                int part = 1 + (int)R(3);
+                for (int j = 0; j < part; j++) { W(0x24 + j, regs); mcp_vreg_write(&m, 0x24 + j, (uint8_t)regs); }
+                if (R(2)) ctptr((int)R(32768));           /* (CTPTR written: the next entry starts anew) */
+                else for (int j = part; j < 4; j++) { W(0x24 + j, regs ^ j); mcp_vreg_write(&m, 0x24 + j, (uint8_t)(regs ^ j)); }
+            }
+        } else if (k < 152) {                             /* (stage 7) a material's record, or a byte of one */
+            I();
+            if (R(2)) reg32(0x40 + 4 * (int)R(8), cell_record());
+            else { int a = 0x40 + (int)R(32); W(a, regs); mcp_vreg_write(&m, a, (uint8_t)regs); }
+        } else if (k < 153) {                             /* (stage 7) the generator */
+            I();
+            reg32(0x28, R(8) ? rnd32() : 0);
+        } else if (k < 154) {                             /* (stage 7) the table read at a place */
+            I();
+            ctptr(R(2) ? (int)R(32768) : (int)((uint32_t)mats[R(3)] | (uint32_t)mats[R(3)] << 3 | (uint32_t)mats[R(3)] << 6
+                                               | (uint32_t)mats[R(3)] << 9 | R(8) << 12));
+            for (int j = 0; j < 4; j++) Rd(0x24 + j, mcp_vreg_read(&m, 0x24 + j));
+        } else {                                          /* (stage 7) the registers' whole width, read back; or a step */
+            I();                                          /*  of the region MRESET leaves, 160 x 100; then small again */
+            const int which = (int)R(5);                  /*  or any number of steps (0: 256) of a region of one word and a pair */
+            if (which == 4) {                             /* or COUT's flags by themselves: MFLAGS cleared, two whole */
+                const int d = (int)R(16), t = (d + 1 + (int)R(15)) & 15;      /*  numbers, a COUT of one at the other */
+                const int32_t val = R(3) ? (int32_t)R(40) : R(2) ? 32 + (int32_t)R(400) : -(int32_t)(1 + R(9));
+                before_cmd();
+                W(0x105, 0);
+                mcp_exec(&m, MCP_SETFLAGS, 0, 0);
+                since_wait++;
+                mem_now(12, d, (uint32_t)val);            /* FILD */
+                mem_now(12, t, R(64));
+                wide_now(MCPW_COUT, d << 4 | (int)(1 + R(4)), t << 4 | (int)R(3));
+                I();
+                Rd(0x105, m.mflags);
+            } else if (which >= 2) {
+                for (int d = 0; d < MCPC_NSET; d++) cset_now(d, (int)R(4096));
+                I();
+                for (int a = 0x30; a < 0x3A; a++) Rd(a, mcp_vreg_read(&m, a));
+            } else if (which == 1) {
+                const int shape = (int)R(8);              /* (and now and then a register at 0, which is 4,096) */
+                if (shape == 0) { cset_now(MCPC_WORDS, 0); cset_now(MCPC_PAIRS, 1); cset_now(MCPC_STRIDE, 0); }
+                else if (shape == 1) { cset_now(MCPC_WORDS, 1); cset_now(MCPC_PAIRS, 0); cset_now(MCPC_STRIDE, 2 + (int)R(3)); }
+                else { cset_now(MCPC_WORDS, 1 + (int)R(2)); cset_now(MCPC_PAIRS, 1 + (int)R(2)); cset_now(MCPC_STRIDE, shape == 2 ? 0 : 6); }
+                wide_now(MCPW_CSTEP, (int)((1 + R(4)) << 4 | R(4)), shape < 2 ? 1 : R(3) ? (int)R(256) : 0);
+                I();
+                for (int a = 0x28; a < 0x2E; a++) Rd(a, mcp_vreg_read(&m, a));
+                Rd(0x106, m.mcond);
+            } else {
+                cset_now(MCPC_WORDS, 40); cset_now(MCPC_PAIRS, 50); cset_now(MCPC_STRIDE, 40);
+                wide_now(MCPW_CSTEP, (int)((1 + R(4)) << 4 | R(4)), 1);
+                I();
+                for (int a = 0x2C; a < 0x2E; a++) Rd(a, mcp_vreg_read(&m, a));
+                Rd(0x106, m.mcond);
+            }
+            cells7();
         }
         /* the stream's bytes, a few at a time, between the other paths' */
         for (int b = (int)R(7); b > 0 && sqn; b--) stream_byte();

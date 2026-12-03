@@ -242,7 +242,7 @@ class Unit:
 
     def seed(self, v): self.reg32(0x28, v)
     def cell(self, off, n=1): return sum(self.k.k_vread(off + i) << (8 * i) for i in range(n))
-    def changed(self): return self.cell(0x2C, 3)
+    def changed(self): return self.cell(0x2C, 2)
     def generator(self): return self.cell(0x28, 4)
 
     def vfmt(self, fmt): self.k.k_vreg(8, fmt)
