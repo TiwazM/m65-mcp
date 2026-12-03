@@ -1905,14 +1905,14 @@ blast:  lda bkind                   ; (FX_DIG, FX_BURST, FX_BOOM)
         lda #EMBER
         sta [win],z
         bra .cn
-+       lda #EMPTY
++       lda #EMPTY                  ; (dug: sawdust, which falls)
         sta [win],z
         jsr random
         cmp #64
         bcs .cn
         lda bleft
         beq .cn
-        lda cv
+        lda #SAWDUST
         sta gb
         jsr .grain
         bcc .cn
@@ -2076,7 +2076,7 @@ bodies: lda br
 +       cmp #0
         bne +
         lda kb
-        ldx #WOOD | 5 << 3
+        ldx #SAWDUST
         jsr break_body
         bra .reach
 +       ldx kb

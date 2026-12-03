@@ -386,8 +386,10 @@ def p_step():
       sub3(12, 0, 2), mem("FMUL", 12, FRIC), sub3(2, 0, 12))                                # rubbing
     p.jump(0, "bout")
     p.label("b3")
-    p(mem("FCMP", 10, 0.0))                                         # a walker steps up a cell, or two
+    p(mem("FCMP", 10, 0.0))                                         # a walker on the ground steps up a cell, or two
     p.jump(EQUAL, "b4")
+    p(ein(12, 1, GROUND_H, S.S12_4), mem("FCMP", 12, 0.5))          #   (in the air it would climb a ragged wall)
+    p.jump(LESS, "b4")
     for up in (1.0, 2.0):
         p(reg("FMOVE", 15, 3), mem("FSUB", 15, up))
         test(0, 15)
@@ -395,13 +397,20 @@ def p_step():
         p(reg("FMOVE", 1, 3), mem("FSUB", 1, up), reg("FMOVE", 3, 1))
         p.jump(0, "bout")
         p.label("up%d" % up)
-    p.label("b4")
-    test(2, 1)                                                      # down only: against a wall
-    p.jump(GREATER, "b5")
-    p(reg("FMOVE", 0, 2), eout(14, 1, GROUND_H, S.S12_4))
-    p.jump(0, "bout")
-    p.label("b5")                                                   # neither: it stays
-    p(reg("FMOVE", 0, 2), reg("FMOVE", 1, 3))
+    for edge in ("lead", "mid"):                                    # down only: at its leading edge (down a slope
+        p.label("b4" if edge == "lead" else "b4m")                  #   under an overhang it slides on), else at its
+        if edge == "mid":                                           #   middle (a bump of a wall under its front foot
+            p(reg("FMOVE", 11, 14))                                 #   does not hold it)
+        test(2, 1)
+        p.jump(GREATER, "b4m" if edge == "lead" else "b5")
+        p(reg("FMOVE", 0, 2), eout(14, 1, GROUND_H, S.S12_4))
+        p.jump(0, "bout")
+    p.label("b5")                                                   # neither: it stays; on the ground if it was falling
+    p(mem("FMOVE", 12, 0.0), reg("FCMP", 1, 3))                     #   (in a pit, pushing at its side: it may jump out)
+    p.skip(LESS | EQUAL)
+    p(mem("FMOVE", 12, 1.0))
+    p.land()
+    p(eout(12, 1, GROUND_H, S.S12_4), reg("FMOVE", 0, 2), reg("FMOVE", 1, 3))
     p.label("bout")
     p(eout(0, 1, X), eout(1, 1, Y), eout(2, 1, OX), eout(3, 1, OY),
       reg("FMOVE", 6, 0), reg("FRINT", 6, 6), mem("FMUL", 6, float(LINE // 4)), pidx(2, 3, 6), cin(7, 2, 1))
@@ -481,6 +490,7 @@ TOUCH_COOL, KNOCK = 30, (0.35, -0.4)
 BURN_TO_BREAK = 50
 RESPAWN = 120
 EMBER = FIRE | LIFE << 3
+SAWDUST = SAND | 3 << 3                 # what the spark makes of wood
 BARREL_OIL = 12                         # grains of oil a barrel throws
 NSFX = 16                               # sound effects a frame may ask for
 
@@ -505,8 +515,8 @@ TO = 0                                  # (TO, input, x): that input until the e
 SCRIPT = [                              # (frames, input)
     (40, 0),
     (TO, J_RIGHT, 106),                 # along the tunnel, under the planks, to the rock
-    (1, KEY1 * 1), (20, J_FIRE | J_RIGHT), (8, 0),                  # the spark through it
-    (TO, J_RIGHT, 119),
+    (1, KEY1 * 1), (20, J_FIRE | J_RIGHT), (8, 0),                  # the spark through it,
+    (1, J_RIGHT | J_UP), (TO, J_RIGHT, 119),                        #   and a jump out of the hole
     (1, KEY1 * 2), (1, J_FIRE | J_UP | J_LEFT), (4, 0),             # a fireball back at the planks
     (TO, J_RIGHT, 138), (1, J_RIGHT | J_UP),                        # over the crates
     (TO, J_RIGHT, 170), (1, J_RIGHT | J_UP),
@@ -700,10 +710,10 @@ class Host:
                     if self.rnd() < 20 and left:
                         left -= self.grain_from(x, y, SAND | (v & 7) << 3, dx, dy, kind)
                 elif m == WOOD:
-                    if kind == B_DIG:
-                        self.put(x, y, EMPTY)
+                    if kind == B_DIG:                       # dug: sawdust, which falls (a chip of wood would stay
+                        self.put(x, y, EMPTY)               #   where it landed, in the air too)
                         if self.rnd() < 64 and left:
-                            left -= self.grain_from(x, y, b, dx, dy, kind)
+                            left -= self.grain_from(x, y, SAWDUST, dx, dy, kind)
                     else:
                         self.put(x, y, EMBER)
                 elif m in (SAND, WATER, OIL):
@@ -739,7 +749,7 @@ class Host:
                 if kind == B_BIG:
                     self.break_body(k, EMBER)
                 elif kind == B_DIG:
-                    self.break_body(k, WOOD | 5 << 3)
+                    self.break_body(k, SAWDUST)
                 else:
                     self.burn[k] += BURN_TO_BREAK // 2
             elif k in (3, 4):                                       # a barrel: it goes off, at the next frame
@@ -1149,7 +1159,7 @@ def write(out):
                     ("R_IY", 4 * IY), ("R_WANT", 4 * WANT), ("R_CTRL", 4 * CTRL), ("R_GRAV", 4 * GRAV), ("R_VM", 4 * VM),
                     ("R_BUOY", 4 * BUOY), ("R_CARRY", 4 * CARRY),
                     ("EMPTY", EMPTY), ("ROCK", ROCK), ("WOOD", WOOD), ("SAND", SAND), ("WATER", WATER), ("OIL", OIL),
-                    ("FIRE", FIRE), ("SMOKE", SMOKE), ("BEDROCK", BEDROCK), ("DENSE", DENSE), ("EMBER", EMBER),
+                    ("FIRE", FIRE), ("SMOKE", SMOKE), ("BEDROCK", BEDROCK), ("DENSE", DENSE), ("EMBER", EMBER), ("SAWDUST", SAWDUST),
                     ("HEALTH", HEALTH), ("RESPAWN", RESPAWN), ("JELLY_HP", JELLY_HP), ("HOP_EVERY", HOP_EVERY),
                     ("TOUCH_COOL", TOUCH_COOL), ("BURN_TO_BREAK", BURN_TO_BREAK), ("HOSE_N", HOSE_N), ("BARREL_OIL", BARREL_OIL),
                     ("START_PX", START[0]), ("SPR_P", SPR["p_stand"]), ("SPR_B", SPR["b_spark"]), ("SPR_I", SPR["i_dig"]),
