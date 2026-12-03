@@ -55,10 +55,10 @@ On a MEGA65: copy `delve.d81` to the SD card, `MOUNT "DELVE.D81"`, `BOOT`.
   takes one frame of 19 ms, once a round.
 - **The MCP never complained:** no command dropped, no bad opcode, no
   program aborted.
-- **By hand,** in Xemu through its joystick and keys: the joystick takes
-  over from the script, 1 and 2 choose the spell, fire casts, R starts the
-  cave again, ESC leaves. **Not tried:** W A S D (the keyboard's matrix)
-  and a real joystick on a MEGA65.
+- **By hand:** played on the MEGA65 R6 with a joystick and with W A S D
+  and SPACE, from the disk; in Xemu through its joystick and keys too (the
+  joystick takes over from the script, 1 and 2 choose the spell, fire
+  casts, R starts the cave again, ESC leaves).
 - **The sound** is checked by what is written to the SIDs and when;
   `delve.py out --preview` renders it roughly on the host
   (`out/preview_sound.mp4`). A movie of the R6's HDMI output has the SIDs'
