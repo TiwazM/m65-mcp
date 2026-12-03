@@ -7,7 +7,10 @@
 > memory, the pointers and the loops ("Stage 1"): bit-exact against the
 > model in nvc and on a MEGA65 R6, in a core that meets timing.
 > [`REFERENCE.md`](REFERENCE.md) has it as section 15, and Xemu's unit
-> does it clock for clock.
+> does it clock for clock. Two programs run on it on the MEGA65:
+> [PARTICLES](demo/particles/README.md) and [SMOKE](demo/smoke/README.md).
+> **The cell unit is specified and in the model** ("Stage 3"), and not
+> built.
 
 Specification, 2026-12-02, on Tiwaz's question whether MCP-4 could be a 2D
 physics accelerator, for rigid and soft bodies, with this list:
@@ -36,6 +39,14 @@ physics accelerator, for rigid and soft bodies, with this list:
 - **Stage 1 is built:** the VHDL for the memory, the pointers and the
   loops does what the model does, to the byte and to the clock, in
   simulation and on a MEGA65 R6.
+- **On the MEGA65 it holds:** PARTICLES (255 particles, the 45GS02
+  finding the pairs in 3.7 ms) at 50 or 60 frames a second, SMOKE at
+  64 x 64 a step every second frame, both byte for byte the host's run.
+- **The cell unit is specified and in the model** ("Stage 3"): a byte a
+  cell in the state memory, three bits its material and five the grain's
+  own, a table of 32,768 rules that software loads, 0.2 ms a step for
+  160 x 100. On the model fire climbs wood, and particles fall into the
+  cells and become them.
 
 ## Why
 
@@ -370,7 +381,7 @@ read and one written from each of two rows.
 | blocks a step | 4,000 | 16,000 |
 | a step, through the memory's one port (2 clocks a block) | 0.20 ms | 0.79 ms |
 | a step, with a port to read and one to write | 0.10 ms | 0.40 ms |
-| the grid to the screen by DMA | 0.79 ms | 3.16 ms |
+| the grid to the screen by DMA (reckoned at 2 clocks a byte; SMOKE measured 4.03 out of the window: twice this) | 0.79 ms | 3.16 ms |
 | the grid | 16 KB | 64 KB |
 
 What it asks for:
@@ -580,6 +591,388 @@ The v1.2 core's sources with stage 1 in them (`20261202.20`, Vivado
 - **Not done on the board:** the smoke (workload 3), the planted bugs
   (simulation's business), PAL.
 
+## Stage 3: the cell unit, specified and in the model
+
+Specified on 2026-12-03 and decided the same day. **It is in the model
+(its stage 7) and nowhere else:** no VHDL, no core, not in Xemu, not in
+the reference. [`mcp4/cellunit.py`](mcp4/cellunit.py) is its definition
+on the host, bit for bit, and the tools to write a table;
+`model/mcp_model.c` has the same in C with the commands and registers.
+Its clocks are counted from the memory's accesses; the VHDL will replace
+them. The opcodes and offsets are free ones and can still move.
+
+**Decided (Tiwaz, 2026-12-03):**
+
+| | |
+|---|---|
+| A cell's upper five bits | **travel with the grain,** and rules can set and change them: a grain's own shade, a fire's life, a smoke's thickness, warmth. Four block RAMs more for it |
+| Materials | **eight.** The table stays programmable and no larger than it must be |
+| CIN and COUT | **from the beginning:** particles, soft bodies and cells acting on each other is what this is for |
+| The rest | the liquids' own passes, regions, the generator that repeats, the count of changed blocks: kept. **Generic and programmable,** not a falling-sand game in hardware |
+
+### What it does
+
+It walks a region of the state memory in blocks of 2 x 2 cells. A block's
+four materials and three more bits are the address into a table of 32,768
+entries. The entry says what the four cells become, where each one's five
+bits come from, and whether this block's cells count. From step to step
+the cut into blocks moves by one cell both ways, and back. What the
+materials are, what the three bits mean to them and what their five bits
+are for is the table and eight records, which software loads.
+
+### Cells in the state memory
+
+- **A byte a cell.** Its low 3 bits are the material (8 of them). Its
+  upper 5 bits are **the grain's own** and go where the grain goes.
+  Copied to the screen as it is, a cell is one of 256 colours: a
+  material in 32 shades.
+- **A region** is lines of cells: CWORDS words a line (4 cells a word,
+  the first at the word's lowest byte), CPAIRS pairs of lines, a line
+  every CSTRIDE words. Its first word is where a pointer points, so a
+  program can move it (`PSET`, `PIDX`) and step part of a grid. Addresses
+  wrap at the memory's end as a pointer's do. A region whose lines lie
+  over one another (CSTRIDE under CWORDS, or longer than the memory) is
+  not defined.
+- **What a line is, software says:** a row of the picture or a column.
+  The unit only knows "the next cell of this line" and "the same cell of
+  the next line". A region kept by columns takes the same rules with b
+  and c changed over (`cellunit.py`'s `table(rule, by_columns=True)`).
+- **Columns are for the screen.** The demos' frame buffers are columns of
+  cards, so one DMA job with a destination step of 8 is one column of
+  pixels (SMOKE's finding). With a line every 128 bytes, 16 columns of up
+  to 128 cells are one 2 KB of the window, and a column is one job.
+  160 x 100 cells that way are 20 KB of the memory and 160 jobs: 1.67 ms
+  to the screen at SMOKE's measured 4.03 clocks a byte and about 20 a
+  job. By rows the grid is 16 KB, and that screen takes it 8 bytes a
+  job: 2,000 jobs, 2.6 ms.
+
+### The table
+
+32,768 entries of 18 bits, in 16 block RAMs of its own. The address:
+
+| Bits | |
+|---|---|
+| 0-2, 3-5 | a, b: the materials of the block's two cells in its first line |
+| 6-8, 9-11 | c, d: of the same two in its second line |
+| 12, 13, 14 | three more bits, each as CSEL says |
+
+The entry:
+
+| Bits | |
+|---|---|
+| 0-11 | the new a, b, c, d |
+| 12-16 | where the new cells' five bits come from: one of the 24 orders of the four old cells, by its number (0: each its own; 1: a's and b's their own, c's from d and d's from c; ... the orders of (0, 1, 2, 3) sorted). Above 23: as 0 |
+| 17 | the event: this block's cells count ("The five bits") |
+
+It is loaded through CTDATA, four bytes an entry, low byte first; the
+upper 14 bits are not kept. A DMA job with its destination held loads
+all of it (131,072 bytes) once at a program's start. The table and the
+records keep their contents over MRESET; they are not cleared when the
+core starts.
+
+### The five bits
+
+**They can be carried, set, counted and made to turn a material into
+another; and programs read and write them.** A record for each material,
+32 bits at `$040-$05F`:
+
+| Bits | |
+|---|---|
+| 0-4 | K |
+| 5-6 | what a cell gets that has just become this material: 0 what it had, 1 K, 2 random bits and K |
+| 8-9 | what a step does to a cell of this material in a block without the event: 0 nothing, 1 one less, 2 one more |
+| 10-11 | the same in a block with the event |
+| 12-14 | what the material becomes when one less is asked of 0 |
+| 16-18 | what it becomes when one more is asked of 31 |
+
+- **Carried:** the entry's order. Sand that falls takes its shade down
+  with it; an entry can also leave the bits where they are while the
+  materials change places.
+- **Set:** a cell has "just become" a material when the entry gives it
+  one that the cell its bits come from did not have: wood that catches
+  fire, a flame put into an empty cell. Then the new material's record
+  says what it starts with.
+- **Counted:** down or up by one, in the blocks whose entry has the
+  event, or in those that do not. The table decides where the event is:
+  with a rare bit in the address a count goes on now and then.
+- **Turned:** a count that is asked to go below 0 or above 31 makes the
+  cell the record's other material (or leaves it at its bound, where the
+  record names the material itself), and the cell then starts as that
+  material's record says. This is how a rule uses the bits: a fire whose
+  life has run out is smoke, wood whose fuel is gone is fire, smoke that
+  has thinned out is nothing, water warmed 31 times is steam.
+- **What a rule can not do with them:** look at them. The table's address
+  has the materials and three bits, no room for 20 more. So a rule can't
+  compare two grains or do something at a value in between; it sees a
+  count only when it has run out. Programs can: CIN reads a cell's five
+  bits and COUT writes them.
+- **One event a block:** all four cells count on the same events. Found
+  at once: a flame beside wood burns down on the events that char the
+  wood, so the wood's fuel has to be less than a flame's life. An event
+  for each cell would be four bits instead of one: 21-bit entries, 19
+  block RAMs or more. Not taken.
+
+### The three more bits
+
+Each of the address's bits 12-14 is one of four things, two bits of CSEL
+for each:
+
+| CSEL | The bit is |
+|---|---|
+| 0 | a coin: set half the time |
+| 1 | a rare bit: set one time in 2^n, n from CRATE (0-7), its own n for each of the three |
+| 2 | the step's cut (0, or 1 for the cut a cell on) |
+| 3 | the step's flag, from the CSTEP that runs it |
+
+After MRESET: a coin, a coin, a rare bit at 1 in 16 (CSEL `$10`, CRATE
+`$444`), which is stage 0's table; and a region of 160 x 100 cells by
+rows (CWORDS 40, CPAIRS 50, CSTRIDE 40).
+
+**The generator** is 32 bits and goes on once for every block, in the
+order of the walk: `x ^= x << 13; x ^= x >> 17; x ^= x << 5`. Byte j of
+the new x belongs to bit 12 + j: its bit 7 is the coin, and its low n
+bits all 0 is the rare bit. Bits 24-28 are the random bits a cell born in
+this block gets (the same for all four). CSEED reads and writes it, so a
+run can be started again and is the same every time: that is what lets
+the unit be checked byte for byte like everything else. MRESET sets it to
+`$2545F491`. (Written 0, it stays 0: every coin 0, every rare bit 1.)
+
+**The flag** is what makes a pass of another kind: half of a table can
+be rules for a step, the other half rules for, say, liquids only. "How
+water levels" below uses it.
+
+### A step
+
+- **Cut 0:** the blocks are lines 0 and 1, 2 and 3, ...; in them cells 0
+  and 1, 2 and 3, ...
+- **Cut 1:** lines 1 and 2, 3 and 4, ...; cells 1 and 2, 3 and 4, ... The
+  region's first and last line, and every line's first and last cell,
+  are in no block of this cut and stay as they are. (A grid wants a ring
+  of something that does not move.)
+- **Order:** pairs of lines upward, blocks along the line. Every block's
+  result comes from the cells as they were before the step: a cell is in
+  one block only.
+- **A block:** the generator goes on; the address; the entry; each new
+  cell takes the material the entry gives it and the five bits of the
+  old cell the entry names; a cell that has just become its material
+  starts as its record says, any other counts or does not; a count that
+  runs out turns it.
+- **Changed:** the unit counts the blocks in which a byte changed. In the
+  workloads below 3.5% of all blocks do. That count is what lets
+  software leave a quiet region alone.
+
+### Commands
+
+| Form | Name | Operation |
+|---|---|---|
+| wide `$31` | CSTEP | steps the region at the word Pd (d: 1-4) n times (n in the t and fourth fields, 1-255; 0 is 256). The s field: bit 0 the first step's cut, the cuts then in turn; bit 1 the flag; bits 2-3 must be 0. MCOND afterwards is FCMP's of the changed blocks against 0: equal (nothing changed) or greater |
+| wide `$32` | CSET | cell register d = n (12 bits in s, t and the fourth field): 0 CWORDS, 1 CPAIRS, 2 CSTRIDE (each 1-4,095; 0 is 4,096), 3 CSEL (bits 0-1, 2-3, 4-5: the address's bits 12, 13, 14), 4 CRATE (bits 0-2, 4-6, 8-10: their n) |
+| wide `$33` | CIN | Fd = of the cell int(Ft) bytes on from the word Ps points at (s: 1-4), as the fourth field says: 0 its material (0 to 7), 1 the whole byte (0 to 255), 2 its five bits (0 to 31). int() as PIDX's, with PIDX's flags. The value is exact |
+| wide `$34` | COUT | that part of that cell = Fd, the rest of the byte kept. Fd through the stores' converter, held to what the part holds (beyond: the bound, and invalid) |
+
+- **CSTEP and CSET are queued** like any command and may stand in a
+  program, so a program can step several regions, loop over them, and
+  jump past what a quiet one does not need (`PJUMP` on equal).
+- **CSTEP waits** until nothing is on its way any more (as MLOAD does),
+  and nothing else is issued until its last step is done. It is one
+  command to MPLIMIT.
+- **MPABORT** takes effect between two steps; **MRESET** at once, and
+  then the region is partly stepped: every block the old one or the new.
+- A pointer number of 0 or above 4, a CSET to a register above 4, a
+  fourth field of 3 or more in CIN and COUT: a reserved command.
+- **CIN and COUT are why the cells are in the state memory:** a particle
+  can ask what it would land on and leave a grain where it stops. A
+  program gets a line's pointer with PIDX and the cell in the line with
+  Ft; with the rounding toward minus infinity both are floors.
+
+### Registers
+
+The cell page, `$020-$05F`, which is reserved now:
+
+| Offset | Name | |
+|---|---|---|
+| `$020-$021` | CTPTR | the table's entry (15 bits) that CTDATA writes and reads. Writing it starts CTDATA at an entry's first byte |
+| `$024-$027` | CTDATA | write: an entry's four bytes, low first; with the fourth the entry is written and CTPTR goes on. All four addresses are one port. Read: the entry at CTPTR, no side effect |
+| `$028-$02B` | CSEED | the generator: read it, or write it while the unit is idle |
+| `$02C-$02E` | CCHANGED | read: the blocks the last CSTEP changed, over all its steps (24 bits, staying at the top) |
+| `$030-$039` | | read: CWORDS, CPAIRS, CSTRIDE, CSEL and CRATE as CSET left them, two bytes each |
+| `$040-$05F` | | the eight materials' records, four bytes each: read, or write while the unit is idle |
+
+### Timing
+
+Counted, not measured. The unit reads a word of each of a pair's two
+lines and writes both back: four accesses of the memory's one port for
+two blocks, whichever the cut. The table's entry and the records add
+stages to the way through, not clocks to a block.
+
+| | Clocks |
+|---|---|
+| a step, cut 0 | CWORDS x CPAIRS x 4, and a few to start and end (6 assumed) |
+| a step, cut 1 | CWORDS x (CPAIRS - 1) x 4, and the same few |
+| CSET | 1 |
+| CIN | the converter for the place, then a load: ready after 6 (assumed) |
+| COUT, the whole byte | as a store |
+| COUT, a part of it | a load and a store |
+
+| | A step | Steps in a 60th of a second | The grid |
+|---|---|---|---|
+| 160 x 100 | 0.196 ms | 85 | 16 KB by rows, 20 KB by columns |
+| 320 x 200 | 0.786 ms | 21 | 64 KB by rows |
+| 256 x 256 | 0.806 ms | 20 | 64 KB either way |
+
+**One port, to begin with.** The memory's second port is the window's;
+with it for the reads a step would take half the time, and a window read
+during a CSTEP would get nothing useful. A frame's steps are a
+millisecond or two as it is, and bringing the grid to the screen costs
+more than stepping it. The second port stays a thing measurements can ask
+for.
+
+### In the model
+
+- **Stage 7 of `model/mcp_model.c`:** the four commands, the page, the
+  table, the records, the generator. `mcp4/clk4.c` gives them clocks as
+  above and `mcp4/stage0.py` the commands for Python.
+- **Against the definition** (`python3 cellunit.py`): a grid with
+  something of every material, records that use everything a record can
+  say, 400 steps in CSTEPs of five, by rows and by columns. After every
+  CSTEP the model's memory is the definition's byte for byte, and so are
+  the generator, CCHANGED and MCOND. (With one event bit of one entry
+  changed on one side, 24 bytes differ after 40 steps: the check can
+  fail.)
+- **The stages before it are untouched:** 56 random scripts of 20,000
+  commands, eight for each of the stages 0 to 6, are identical from the
+  model before and after.
+- **Not done:** `mcpgen`'s random scripts for stage 7. They come before
+  the VHDL.
+
+### At work: materials
+
+![Fire in the oil, up the post, through the tank's floor; then the water](mcp4/cellworld_materials.png)
+
+`python3 cellworld.py`, on the model with the clocks: 160 x 100 cells,
+two steps a frame. One table and eight records make all of it:
+
+- **Oil** catches from fire a cell now and then, so a pool burns for
+  long; a fire stays on what feeds it and sends flames up.
+- **Wood** has fuel (its five bits, 4 to begin with). Fire beside it
+  chars it, a count at a time; charred through it is fire itself. That
+  is how the fire climbs the post and eats the tank's wooden floor.
+- **Fire** has a life of 15 that burns down as it rises: white below,
+  dark red at the tips. Burnt down it is smoke.
+- **Smoke** is born with a thickness, rises and thins; thinned out it is
+  gone.
+- **Water** puts fire out (steam) and is warmed by it; it comes down
+  through the hole in the floor onto the pool, and the oil that is left
+  floats on it.
+- **Sand** pours, heaps and slides, each grain with its shade.
+
+| | |
+|---|---|
+| a frame of two steps | 15,852 clocks, 0.391 ms |
+| blocks that changed | 3.5% |
+| the burning: frames 30 to about 330 | 369 cells of wood to 100, 672 of oil to 313 |
+
+### At work: particles and cells
+
+![Grains heap up, embers set the pile alight, rain puts it out](mcp4/cellworld_particles.png)
+
+96 particles of eight FP32 each (where it is, its speed, where it starts,
+what it is made of) beside the grid in the state memory. A program of 41
+entries moves each a step: gravity, the place it would have, the grid's
+line there (`FRINT`, `PIDX`), the cell (`CIN`). Nothing, fire or smoke
+there: it goes on. Anything else: it leaves its material in the cell it
+came from (`COUT`, the whole byte, so a grain brings its shade and an
+ember its life) and starts again at its source. One PRUN does all of
+them, twice.
+
+- **Sand** thrown from the left heaps up where it lands and slides as the
+  cells' rules say.
+- **Embers** thrown from the right land on the roof and the pile of
+  logs; the cells' rules do the rest: 572 cells of wood, 243 left.
+- **Rain** falls on it; the fire goes out, the water gathers.
+
+| | |
+|---|---|
+| a particle's step | 55.3 clocks |
+| a frame: two steps of the cells, two of every particle | 0.391 + 0.181 = 0.572 ms |
+| landed and started again in 1,500 frames | 2,095 times |
+
+Not in it yet: particles that push each other or are held by links while
+they meet the cells (PARTICLES' contacts and this in one program), and
+cells that push a particle back instead of only stopping it.
+
+### How water levels
+
+Stage 0 left this open: "water levels slowly ... the rule can't". Run on
+the unit's definition (`cellunit.py --level`): a heap of water of 40 x 60
+cells at the left of a basin of 160 x 100, until the basin's left and
+right quarters hold it to the same height within a cell.
+
+| | Frames | A frame | Sand falls, cells a frame |
+|---|---|---|---|
+| stage 0's rule (sideways half the time), a step a frame | not in 6,000 | 0.20 ms | 1 |
+| the same, 4 steps a frame | 4,665 | 0.78 ms | 4 |
+| sideways every step, a step a frame | 2,199 | 0.20 ms | 1 |
+| sideways every step, 4 steps a frame | 550 | 0.78 ms | 4 |
+| a step, and 7 passes with the flag that only level | 631 | 1.56 ms | 1 |
+| a step, and 15 such passes | 211 | 3.13 ms | 1 |
+
+- **A table can do eight times better than stage 0's** by not tossing a
+  coin for what flows: with the cut moving, a cell that always changes
+  places keeps its direction. (Only in a block where nothing fell: else
+  a falling drop goes aslant through the air.)
+- **No table of 2 x 2 blocks makes it fast.** A full layer of water moves
+  only at its end, a cell every two steps. The heap falls in quickly; the
+  last slope takes the time.
+- **The flag separates the speeds:** passes that only move liquids let
+  water flow 16 times a frame while sand falls once, for 3 ms. That is
+  the answer this unit has. A game's liquids, which look several cells
+  ahead in one step, are not in it.
+- **A test's trap, found here:** with a step and three passes a frame the
+  steps all got the same cut, and sand fell inside its blocks only. The
+  steps of one kind must take the cuts in turn among themselves, which is
+  why CSTEP is told its cut.
+
+### What it costs
+
+- **16 RAMB36** for the table (18 bits an entry, the block RAMs' ninth
+  bits used): the R6's part then has 226.5 of its 365 block RAM tiles in
+  use (62%; 210.5 after stage 1).
+- **Logic: a guess of 700 to 1,400 LUTs** (the walk and its two words,
+  the generator, the order's four selections, the records and four
+  counts, the changed count, CIN's and COUT's byte in the load and store
+  paths). The guess for stage 1 was 600 to 1,000 and the build said
+  2,421: this one is worth as much until a build says.
+- **The paths** are the state memory's port, registered as stage 1's
+  loads are, and the table's own output register. Nothing here is near
+  the CPU.
+
+### How it will be checked
+
+As stage 1 was, each before the next:
+
+1. **The model's stage 7: done,** against the definition ("In the
+   model").
+2. **`mcpgen`:** random tables and records, regions (small, at the
+   memory's end, one over another), CSTEPs with both cuts and the flag,
+   CIN and COUT at places PIDX made, in and out of programs. Planted
+   bugs, all to be caught.
+3. **The VHDL in nvc** against the model: the random scripts, and the
+   workloads' state and clocks.
+4. **A core, its timing and size; the board:** the scripts and the
+   workloads.
+5. **Xemu's unit,** and the reference.
+6. **A demo on the MEGA65.**
+
+### Not in it
+
+- **More than 8 materials.** A fourth bit a cell makes the table 16 times
+  as large.
+- **A rule that looks at the five bits,** and an event for each cell
+  ("The five bits").
+- **A region that wraps** round its own edges.
+- **Liquids that look ahead** ("How water levels").
+
 ## The memory (decision 4)
 
 What the workloads need of it:
@@ -587,7 +980,7 @@ What the workloads need of it:
 | | State | Elsewhere |
 |---|---|---|
 | 260 particles | 8.3 KB (1,024 particles: 32 KB) | 5 KB of lists in the vertex array's 16 KB |
-| cells, 160 x 100 / 320 x 200 | 16 KB / 64 KB | the table, 48 KB of its own |
+| cells, 160 x 100 / 320 x 200 | 16 KB / 64 KB | the table, 32,768 entries of its own |
 | smoke, 32 x 32 | 32 KB | |
 | smoke, 64 x 64 | 128 KB | |
 
@@ -596,8 +989,10 @@ And how it is reached:
 - **By programs:** one load or one store a clock through one port. The
   busiest workload uses it in 31% of the clocks.
 - **By the cell unit:** the same port, 2 clocks a block.
-- **By the bus:** 2 KB at a time, 2 clocks a byte. Copying 128 KB out
-  and in would take 13 ms: state of this size can only live in the unit.
+- **By the bus:** 2 KB at a time. Reckoned at 2 clocks a byte; SMOKE on
+  the MEGA65 measured 4.03 a byte out of the window and 1.0 for a fill
+  into it. Copying 128 KB out takes 13 ms, one way: state of this size
+  can only live in the unit.
 - **To the screen:** one field of every cell with a DMA step (0.2 ms for
   64 x 64 pixels), or a picture the MCP made (0.8 ms for 128 x 128).
 
@@ -605,7 +1000,7 @@ And how it is reached:
 and cells.** It holds the smoke at 64 x 64 in FP32, or cells at
 320 x 200 with particles and a 32 x 32 smoke beside them. It is 32
 RAMB36, 24 more than the result buffer was ("The state memory" has the
-mapping). The cell unit's table will be 12 more, beside it.
+mapping). The cell unit's table will be 16 more, beside it.
 
 ## Timing of the build
 
@@ -640,8 +1035,8 @@ Checked on 2026-12-02 in the routed design of the v1.2 core
 
 - **Stage 1:** 2,421 LUTs, 267 flip-flops, 24 RAMB36 ("The core's
   build").
-- **The cell unit** (a guess): a few hundred LUTs and its table of 12
-  RAMB36.
+- **The cell unit** (a guess, "Stage 3"): 700 to 1,400 LUTs and its
+  table of 16 RAMB36.
 
 ## Verification
 
@@ -668,15 +1063,20 @@ As for MCP-1 to MCP-3:
 1. **Pointers, the memory in place, loops: built, checked in simulation
    and on the board, in a core that meets timing; in the reference
    (section 15), in `mcp.inc`, in an SDK example (`sdk/state.asm`, run on
-   the board and in Xemu) and in Xemu.** Left: a core for a flash slot,
-   and a first real program on the MEGA65, with the 45GS02 finding the
-   pairs.
-2. **Fields:** nothing new in hardware is known to be wanted. Workload 3
-   on the board, at 64 x 64.
-3. **The cell unit:** its table, its random bits, its walk through the
-   state memory. Workload 2 on the board.
-4. **Later, if measurements ask:** pairs found in hardware (decision 5),
-   a reciprocal square root (decision 8), more registers.
+   the board and in Xemu) and in Xemu. Its first real program runs on
+   the MEGA65,** with the 45GS02 finding the pairs
+   ([`demo/particles/`](demo/particles/README.md)). Left: a core for a
+   flash slot.
+2. **Fields: done without new hardware.** Workload 3 runs on the MEGA65
+   at 64 x 64 ([`demo/smoke/`](demo/smoke/README.md)): a step is 29.7 ms
+   there against the model's 29.6, every second frame.
+3. **The cell unit: specified, and in the model** ("Stage 3"), with two
+   workloads on it. Next `mcpgen`'s random scripts, then the VHDL, the
+   board, Xemu, and a demo.
+4. **Later, if measurements ask:** pairs found in hardware (decision 5:
+   PARTICLES' 3.7 ms a frame on the 45GS02 do not ask), a reciprocal
+   square root (decision 8), more registers, the memory's second port for
+   the cell unit.
 
 Each stage is checked in simulation and on a board before the next.
 
@@ -689,6 +1089,11 @@ Each stage is checked in simulation and on a board before the next.
 - **A sequence holds the issue** until its last result is in
   ([`ISSUES.md`](ISSUES.md)). The new commands are no sequences, so
   stage 0's programs did not meet it.
-- **The cell grid and the screen:** the demos' screens are laid out in
-  columns of cards, not rows.
-- **Liquids that level** faster than a cell a step (workload 2).
+- **The cell grid and the screen:** answered in "Stage 3": a region's
+  lines can be the picture's columns.
+- **Liquids that level:** measured in "Stage 3". The step's flag gives
+  liquids passes of their own; a liquid that looks ahead is not in the
+  unit.
+- **An event for each cell of a block** instead of one for the block
+  ("Stage 3", "The five bits"): three block RAMs more. Not taken; the
+  workloads will say whether it is missed.

@@ -109,6 +109,32 @@ def pidx(p, src, t): return wide(0x2B, p, src, t)              # Pp = Psrc + int
 def vinw(d, word): return wide(0x2C, d, 0, word)               # Fd = the record's word, as it is
 
 
+# the cell unit (MCP4.md, "Stage 3")
+CWORDS, CPAIRS, CSTRIDE, CSEL, CRATE = range(5)                 # CSET's registers
+COIN, RARE, CUT, FLAG = range(4)                                # CSEL: what an address bit is
+MATERIAL, BYTE, GRAIN = range(3)                                # CIN's and COUT's part of a cell
+KEEP, LESS1, MORE1 = range(3)                                   # a material's record: what a step does
+BORN_SAME, BORN_K, BORN_RANDOM = range(3)                       # and what a cell that becomes it gets
+
+
+def cstep(p, n=1, cut=0, flag=0):
+    """n steps of the region at the word Pp: the first with this cut, then in turn"""
+    assert 1 <= p <= 4 and 1 <= n <= 256
+    return wide(0x31, p, cut | flag << 1, n >> 4 & 15, n & 15)
+
+
+def cset(reg, n): return wide(0x32, reg, n >> 8 & 15, n >> 4 & 15, n & 15)
+def csel(b12, b13, b14): return cset(CSEL, b12 | b13 << 2 | b14 << 4)
+def crate(n12, n13, n14): return cset(CRATE, n12 | n13 << 4 | n14 << 8)
+def cin(d, p, t, part=MATERIAL): return wide(0x33, d, p, t, part)     # Fd = the cell int(Ft) bytes from Pp
+def cout(s, p, t, part=MATERIAL): return wide(0x34, s, p, t, part)    # that cell = Fs
+
+
+def crecord(born=BORN_SAME, k=0, quiet=KEEP, event=KEEP, low=None, high=None, me=0):
+    """a material's record (me: its own number, what it becomes where nothing is said)"""
+    return k | born << 5 | quiet << 8 | event << 10 | (me if low is None else low) << 12 | (me if high is None else high) << 16
+
+
 class Prog(list):
     """A program: a list of commands. `skip(mask)` puts a PSKIP whose count
     `land()` fills in. `label(name)` names the next entry; `loop(c, name)` is a
@@ -153,14 +179,17 @@ class Unit:
         k.k_prog.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint32]
         for name in ("k_smem", "k_vin"):
             getattr(k, name).restype = ctypes.POINTER(ctypes.c_uint8)
-        for name in ("k_freg", "k_ptr"):
+        for name in ("k_freg", "k_ptr", "k_ctab", "k_cattr"):
             getattr(k, name).restype = ctypes.POINTER(ctypes.c_uint32)
+        k.k_cell.restype = ctypes.c_uint64
         k.k_reset(sbits)
         self.size = 1 << sbits
         self.smem = np.ctypeslib.as_array(k.k_smem(), shape=(1 << 18,))
         self.vin = np.ctypeslib.as_array(k.k_vin(), shape=(16384,))
         self.f = np.ctypeslib.as_array(k.k_freg(), shape=(16,))
         self.p = np.ctypeslib.as_array(k.k_ptr(), shape=(5,))
+        self.ctab = np.ctypeslib.as_array(k.k_ctab(), shape=(32768,))       # (the model's own: a look at it)
+        self.cattr = np.ctypeslib.as_array(k.k_cattr(), shape=(8,))
         self.smem[:] = 0
         self.vin[:] = 0
         self.at = 0
@@ -195,6 +224,26 @@ class Unit:
         self.cmd(*cmds)
         self.clocks[name] = self.clocks.get(name, 0) + self.clock() - t
         self.count[name] = self.count.get(name, 0) + n
+
+    def reg32(self, off, v):
+        for i in range(4):
+            self.k.k_vreg(off + i, v >> (8 * i) & 255)
+
+    def table(self, entries, at=0):
+        """the cell unit's table through CTPTR and CTDATA, as software loads it"""
+        self.k.k_vreg(0x20, at & 255); self.k.k_vreg(0x21, at >> 8)
+        for e in entries:
+            self.reg32(0x24, int(e))
+
+    def records(self, recs):
+        """the materials' records, 0 to 7"""
+        for m, r in enumerate(recs):
+            self.reg32(0x40 + 4 * m, r)
+
+    def seed(self, v): self.reg32(0x28, v)
+    def cell(self, off, n=1): return sum(self.k.k_vread(off + i) << (8 * i) for i in range(n))
+    def changed(self): return self.cell(0x2C, 3)
+    def generator(self): return self.cell(0x28, 4)
 
     def vfmt(self, fmt): self.k.k_vreg(8, fmt)
     def vinidx(self, a): self.k.k_vreg(6, a & 255); self.k.k_vreg(7, a >> 8)
