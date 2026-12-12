@@ -1,6 +1,6 @@
 ; ftpc.asm - FTPC, an FTP client for the MEGA65 with two panels: the SD
 ; card's files on the left, an FTP server's on the right, and a key that
-; copies the file under the bar to the other side.
+; copies what is under the bar, or marked, to the other side.
 ;
 ;   acme -f cbm -o ftpc.prg ftpc.asm        (build.sh does it)
 ;
@@ -13,15 +13,18 @@
 ;   card's FAT32 (fat.asm) and its writing of it (fatw.asm) are taken from
 ;   there, changed in a few places (see README.md). What a client needs on
 ;   top is in client.asm: asking for a machine's address (ARP), opening a
-;   connection, and FTP from the asking side.
+;   connection, and FTP from the asking side; and in panel.asm: the lists,
+;   the keys, and copying (a file, what is marked, a directory with all
+;   that is in it).
 ; - While it runs the program has the machine to itself: interrupts off,
 ;   the ROM out of the way (all of the lower 64 KB is RAM, the I/O at
 ;   $D000), keys read from the keyboard's own queue at $D610, the screen
 ;   written to directly. It puts things back when it ends.
 ; - Its memory: the program from $2001, its variables and small buffers at
-;   $A000-$C4FF, a file's data in $40000-$43DFF (the DMA copies into and
+;   $A000-$C7FF, a file's data in $40000-$43DFF (the DMA copies into and
 ;   out of it), the left panel's list in $44000-$4FFFF and the right
-;   panel's in $50000-$5FFFF.
+;   panel's in $50000-$5FFFF, and while folders are copied the ones still
+;   to do in $E000-$F5FF.
 
 !cpu m65
 
@@ -75,7 +78,13 @@ rlast           = BSS + $2000   ; the server's last reply, to show
 fields          = BSS + $2100   ; what was typed: the server, the user, the password
 tmp             = BSS + $2200
 dvars           = BSS + $2300   ; more of the client's variables
-near_end        = BSS + $2400
+jmsg            = BSS + $2400   ; what was said about the last file that was not copied (as on the screen)
+jrel            = BSS + $2500   ; a copy: the directory at work, from where the copy started ("A/B")
+lbase           = BSS + $2600   ; where it started on the card,
+rbase           = BSS + $2700   ; and on the server
+near_end        = BSS + $2800
+STACK           = $e000         ; a copy: the directories still to do, as jrel has them
+STACK_END       = $f600
 FBUF_BANK       = $04           ; a file's data: $40000 on, where the DMA reaches it
 FBUF_SIZE       = $3e00
 !if near_end > $d000 { !error "the variables reach the I/O" }
@@ -104,6 +113,8 @@ an              = $66           ; 2
 rev             = $68           ; $80: what is written to the screen is reversed
 lim             = $69           ; so many characters more may be written
 panel           = $6a           ; the list at work: 0 the card's, PV the server's
+ji              = $6b           ; 2: the entry a copy is at
+stk             = $6d           ; 2: the end of the directories still to do
 
 ; =====================================================================================
 * = $2001
@@ -278,7 +289,7 @@ wait_over:
         cpx wlimit
 +       rts
 
-; a key, if one was pressed: it is taken. Carry set: RUN/STOP.
+; a key, if one was pressed: it is taken. Carry set: RUN/STOP (halt remembers it).
 stopkey:
         lda $d610
         beq +
@@ -286,7 +297,10 @@ stopkey:
         cmp #3
         beq ++
 +       clc
-++      rts
+        rts
+++      sta halt
+        sec
+        rts
 
 ; a key, waited for: A
 waitkey:
@@ -309,6 +323,7 @@ C_BACK          = 6             ; blue
 C_TEXT          = 3             ; cyan
 C_TITLE         = 1             ; white
 C_STATUS        = 7             ; yellow
+C_MARK          = 7             ; a marked entry: yellow
 
 rowlo:  !for .r, 0, 24 { !byte <(SCREEN + .r * COLS) }
 rowhi:  !for .r, 0, 24 { !byte >(SCREEN + .r * COLS) }
@@ -589,11 +604,12 @@ net_up: lda dhcp_state
 !source "fatw.asm"
 !source "client.asm"
 !source "panel.asm"
+!source "copy.asm"
 
 ; --- the texts -------------------------------------------------------------------------
-t_title:        !text "FTPC 0.1 - the SD card and an FTP server", 0
+t_title:        !text "FTPC 0.2 - the SD card and an FTP server", 0
 t_myip:         !text "this MEGA65: ", 0
-t_keys:         !text "RETURN open  <- -> side  F1 server  F3 read again  F5 copy  RUN/STOP end", 0
+t_keys:         !text "RETURN open  SPACE mark  <- -> side  F1 server  F3 reread  F5 copy  STOP end", 0
 t_hello:        !text "F1 asks for the FTP server.", 0
 t_blank:        !text 0
 t_dhcp:         !text "Asking the network for an address ", 0

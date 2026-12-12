@@ -45,6 +45,22 @@
         +v ~foff, 1
         +v ~flen, 1
         +v ~pan, 32             ; the two lists (panel.asm)
+        +v ~sport, 2            ; the server's port, low byte first
+        +v ~lerr, 1             ; the listing did not come
+        +v ~halt, 1             ; RUN/STOP was pressed
+        +v ~jsrc, 1             ; a copy: the side it comes from (0 the card, PV the server),
+        +v ~jmulti, 1           ; it is more than one file,
+        +v ~jmarked, 1          ; of the list at work only what is marked,
+        +v ~jall, 1             ; files that are there already are replaced without a question,
+        +v ~jdeep, 1            ; a directory was among it,
+        +v ~jstop, 1            ; it ends here,
+        +v ~jres, 1             ; how the last file went: 0 copied, 1 not, 2 not and nothing more will, 3 not wanted
+        +v ~jwhy, 1             ; jmsg has what was said about one that was not
+        +v ~jn, 2               ; files begun,
+        +v ~jok, 2              ; copied,
+        +v ~jbad, 2             ; not copied,
+        +v ~jleft, 2            ; not replaced
+        +v ~mkdig, 1
 !if va > cvars + $100 { !error "too many variables for the client" }
 
 F_HOST          = 0             ; what was typed, in fields
@@ -720,7 +736,8 @@ rx_ended:
 
 ; --- the server: found, opened, logged in ---------------------------------------------------
 !zone
-; the address typed (fields + F_HOST, "a.b.c.d") into sip. Carry clear: it is none.
+; the address typed (fields + F_HOST, "a.b.c.d" or "a.b.c.d:port") into sip,
+; the port into sport (21 if none is named). Carry clear: it is none.
 parse_ip:
         ldx #0
         ldy #0
@@ -736,7 +753,7 @@ parse_ip:
         sta u2
         lda u0
         cmp #26
-        bcs .bad
+        lbcs .bad
         asl
         sta u0
         asl
@@ -745,13 +762,13 @@ parse_ip:
         adc u0
         clc
         adc u2
-        bcs .bad
+        lbcs .bad
         sta u0
         inc u1
         inx
         bne .dig
 .end    lda u1
-        beq .bad
+        lbeq .bad
         lda u0
         sta sip,y
         iny
@@ -759,12 +776,66 @@ parse_ip:
         beq .last
         lda fields+F_HOST,x
         cmp #'.'
-        bne .bad
+        lbne .bad
         inx
         bne .oct
-.last   lda fields+F_HOST,x
+.last   lda #21
+        sta sport
+        lda #0
+        sta sport+1
+        lda fields+F_HOST,x
+        beq .good
+        cmp #':'
         bne .bad
-        sec
+        inx
+        lda #0
+        sta sport
+        sta u1
+.pdig   lda fields+F_HOST,x
+        beq .pend
+        cmp #'0'
+        bcc .bad
+        cmp #'9'+1
+        bcs .bad
+        and #$0f
+        sta u2
+        lda sport+1             ; times ten, plus the digit: 65535 at most
+        cmp #$1a
+        bcs .bad
+        asl sport
+        rol sport+1
+        lda sport
+        sta u0
+        lda sport+1
+        sta u3
+        asl sport
+        rol sport+1
+        asl sport
+        rol sport+1
+        clc
+        lda sport
+        adc u0
+        sta sport
+        lda sport+1
+        adc u3
+        sta sport+1
+        bcs .bad
+        clc
+        lda sport
+        adc u2
+        sta sport
+        bcc .pnext
+        inc sport+1
+        beq .bad
+.pnext  inc u1
+        inx
+        bne .pdig
+.pend   lda u1
+        beq .bad
+        lda sport
+        ora sport+1
+        beq .bad
+.good   sec
         rts
 .bad    clc
         rts
@@ -827,9 +898,9 @@ connect:
         sta conns+c_rmac,x
         dex
         bpl -
-        lda #0
+        lda sport+1
         sta conns+c_rport
-        lda #21
+        lda sport
         sta conns+c_rport+1
         lda #<cbuf
         sta conns+c_buf
@@ -848,7 +919,17 @@ connect:
         bcs +
         ldx #<t_noftp
         ldy #>t_noftp
-        jmp status
+        jsr status
+        lda sport
+        sta num
+        lda sport+1
+        sta num+1
+        lda #0
+        sta num+2
+        sta num+3
+        jsr sdec
+        lda #'.'
+        jmp emit
 +       jsr ftp_final           ; its greeting
         cmp #'2'
         lbne .refused
@@ -956,6 +1037,7 @@ dropped:
         jmp list_clear
 
 ; the server's directory asked for: into rcwd
+!zone
 rem_pwd:
         lda #'/'
         sta rcwd
@@ -971,6 +1053,8 @@ rem_list:
         lda #PV
         sta panel
         jsr list_clear
+        lda #0
+        sta lerr
         lda connected
         bne +
         rts
@@ -1021,6 +1105,7 @@ rem_list:
 .said   ldx #<t_refused
         ldy #>t_refused
         jsr status_reply
+        inc lerr
         bra .end
 .data   jsr data_done
         lda #0
@@ -1032,6 +1117,7 @@ rem_list:
 .nodata ldx #<t_nodata
         ldy #>t_nodata
         jsr status_reply
+        inc lerr
         bra .end
 
 ; A line of the listing is in lbuf: an entry for the right panel's list.
@@ -1286,16 +1372,17 @@ t_cwd:          !text "CWD ", 0
 t_cdup:         !text "CDUP", 0
 t_retr:         !text "RETR ", 0
 t_stor:         !text "STOR ", 0
+t_mkd:          !text "MKD ", 0
 t_noop:         !text "NOOP", 0
 t_quit:         !text "QUIT", 0
 t_anon:         !text "anonymous", 0
 t_anonpw:       !text "mega65@", 0
-t_badip:        !text "That is no address: four numbers with dots between them, as in 192.168.1.20.", 0
+t_badip:        !text "That is no address: as in 192.168.1.20, or 192.168.1.20:2121 with a port.", 0
 t_looking:      !text "Looking for the server ...", 0
 t_noroute:      !text "The server is in another network, and this one has named no router.", 0
 t_nobody:       !text "No machine answers at that address.", 0
-t_noftp:        !text "No FTP server answers there (port 21).", 0
+t_noftp:        !text "No FTP server answers there, at port ", 0
 t_login:        !text "Logging in ...", 0
 t_refused:      !text "The server refuses: ", 0
-t_connected:    !text "Connected. F5 copies the file under the bar to the other side.", 0
+t_connected:    !text "Connected. F5 copies what is under the bar, or marked, to the other side.", 0
 t_nodata:       !text "No connection for the listing. ", 0

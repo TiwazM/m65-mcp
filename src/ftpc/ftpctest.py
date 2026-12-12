@@ -43,7 +43,10 @@ m65, docker = ft.m65, ft.docker
 # what the server has: name -> (seed, length), or the name of a file in the card's reference directory
 SERVED = {"random.bin": (11, 70001), "empty.dat": (12, 0), "one.bin": (13, 1), "sector.bin": (14, 512),
           "A long name on the server, longer than the panel.bin": (15, 5000), "Games/notes.txt": (16, 300),
-          "pub/readme.txt": (17, 1234), "big.dat": (18, 1500000)}
+          "pub/readme.txt": (17, 1234), "big.dat": (18, 1500000), "m1.bin": (31, 100), "m2.bin": (32, 5000),
+          "m3.bin": (33, 66000), "Tree/a.txt": (21, 700), "Tree/Sub/b.bin": (22, 40000), "Tree/Sub/zero.dat": (23, 0),
+          "Tree/Sub/Deep/c.bin": (24, 9000)}
+TREE = ["a.txt", "Sub/b.bin", "Sub/zero.dat", "Sub/Deep/c.bin", "Sub/Deep/Disk two.d81"]    # (and the empty Tree/Empty)
 
 
 def ok(what, good, more=""):
@@ -74,6 +77,16 @@ def panel(side, got=None):
     got = got or rows()
     x = 40 * side
     return [(t[x + 1:x + 28].rstrip(), t[x + 29:x + 39].strip(), rev[x + 1]) for t, rev in got[2:22]]
+
+
+def marked(side):
+    """the names of a panel's rows that show as marked"""
+    x = 40 * side
+    return [t[x + 1:x + 28].rstrip() for t, _ in rows()[2:22] if t[x + 28] == "*"]
+
+
+def foot(side):
+    return rows()[22][0][40 * side + 2:40 * side + 39].strip("-").strip()
 
 
 def status():
@@ -126,8 +139,57 @@ def select(side, name):
 
 
 def served(name):
+    if name.endswith(".d81"):
+        return open(WORK + "/ref/MEMM.D81", "rb").read()
     v = SERVED[name]
     return random.Random(v[0]).randbytes(v[1])
+
+
+def card_dirs():
+    """the directories on the card image: their paths in capitals"""
+    fat = ft.fatcheck().Fat(WORK + "/sd.img")
+    out = set()
+
+    def walk(first, who):
+        for name, short, attr, cl, size in fat.entries(first, who or "/"):
+            if attr & 0x10 and name not in (".", ".."):
+                out.add((who + "/" + name).upper().lstrip("/"))
+                walk(cl, who + "/" + name)
+    walk(fat.root, "")
+    return out
+
+
+def server_tree(where):
+    """what the server has below a directory: {PATH: its bytes, or None for a directory}"""
+    r = subprocess.run(["docker", "exec", CONTAINER, "python3", "-c", "import os, sys, json, base64\nout = {}\n"
+                        f"top = '/srv/{where}'\nfor d, ds, fs in os.walk(top):\n"
+                        "    for n in ds: out[os.path.relpath(os.path.join(d, n), top).upper()] = None\n"
+                        "    for n in fs: out[os.path.relpath(os.path.join(d, n), top).upper()] = "
+                        "base64.b64encode(open(os.path.join(d, n), 'rb').read()).decode()\n"
+                        "print(json.dumps(out))"], capture_output=True, text=True)
+    if r.returncode:
+        return {"?": r.stderr[:200]}
+    import base64
+    import json
+    return {k: None if v is None else base64.b64decode(v) for k, v in json.loads(r.stdout).items()}
+
+
+def ref_tree(where):
+    """the same of the card's reference directory"""
+    out, top = {}, os.path.join(WORK, "ref", where)
+    for d, ds, fs in os.walk(top):
+        for n in ds:
+            out[os.path.relpath(os.path.join(d, n), top).upper()] = None
+        for n in fs:
+            out[os.path.relpath(os.path.join(d, n), top).upper()] = open(os.path.join(d, n), "rb").read()
+    return out
+
+
+def differ(a, b):
+    """how two trees differ, in a few words ('' if they do not)"""
+    out = [f"{k} only in the first" for k in a if k not in b] + [f"{k} only in the second" for k in b if k not in a]
+    out += [f"{k} differs" for k in a if k in b and a[k] != b[k]]
+    return "; ".join(out[:6])
 
 
 def on_card():
@@ -189,17 +251,18 @@ def serve(*options):
     time.sleep(0.5)
     subprocess.run(["docker", "exec", "-d", "-e", "FTP_USER=" + USER, "-e", "FTP_PASS=" + PASSWORD, CONTAINER,
                     "python3", "/tools/server.py", *options], check=True)
+    port = options[options.index("--port") + 1] if "--port" in options else "21"
     for _ in range(40):
         if docker("exec", CONTAINER, "python3", "-c",
-                  "import socket; print(socket.create_connection(('10.65.0.1', 21), 2).recv(99)[:3])").stdout.startswith("b'220"):
+                  f"import socket; print(socket.create_connection(('10.65.0.1', {port}), 2).recv(99)[:3])").stdout.startswith("b'220"):
             return
         time.sleep(0.25)
     sys.exit("the FTP server in the container did not start")
 
 
-def login(user, password, what, pattern=r"^Connected"):
+def login(user, password, what, pattern=r"^Connected", address="10.65.0.1"):
     key("~1")
-    for field, text in (("address", "10.65.0.1"), ("User", user), ("Password", password)):
+    for field, text in (("address", address), ("User", user), ("Password", password)):
         if not wait(f"F1 asks: {field}", lambda: field in status(), 10):
             return False
         key("~T" * 30 + text + "~M")
@@ -238,7 +301,8 @@ def main():
             time.sleep(0.25)
         fill = "import random, os\n" + "".join(
             f"os.makedirs(os.path.dirname('/srv/{n}'), exist_ok=True); open('/srv/{n}', 'wb').write(random.Random({s}).randbytes({l}))\n"
-            for n, (s, l) in SERVED.items()) + "import shutil; shutil.copyfile('/ref/MEMM.D81', '/srv/Games/Disk one.d81')\n"
+            for n, (s, l) in SERVED.items()) + ("import shutil; shutil.copyfile('/ref/MEMM.D81', '/srv/Games/Disk one.d81')\n"
+                                                "shutil.copyfile('/ref/MEMM.D81', '/srv/Tree/Sub/Deep/Disk two.d81'); os.mkdir('/srv/Tree/Empty')\n")
         r = docker("exec", CONTAINER, "python3", "-c", fill)
         if r.returncode:
             sys.exit(f"the server's files were not made:\n{r.stderr}")
@@ -264,6 +328,13 @@ def main():
         key("~1")
         key("~T" * 12 + "10.65.0.77~M~M~M")
         says("an address nobody has", r"^No machine answers", 20)
+        for bad in ("10.65.0.1:0", "10.65.0.1:65536", "10.65.0.1:", "10.65.0.1:21x"):
+            key("~1")
+            key("~T" * 20 + bad + "~M~M~M")
+            says(f"{bad} is no address with a port", r"^That is no address", 20)
+        key("~1")
+        key("~T" * 20 + "10.65.0.1:2121~M~M~M")
+        says("a port nobody listens at: the program names it", r"^No FTP server answers there, at port 2121\.", 30)
         login(USER, "wrong" + PASSWORD[:3], "a wrong password is refused, and the server's words show", r"^The server refuses: 530")
         ok("still no server in the right panel", "no server" in head(1), head(1))
 
@@ -272,10 +343,11 @@ def main():
         right = {n: l for n, l, _ in panel(1)}
         ok("the right panel: the server's directory, with lengths", right.get("Games") == "<DIR>" and right.get("pub") == "<DIR>"
            and right.get("random.bin") == "70001" and right.get("empty.dat") == "0" and right.get("big.dat") == "1500000"
-           and right.get("A long name on the server,>") == "5000" and head(1) == "10.65.0.1:/", f"{head(1)} {panel(1)[:9]}")
+           and right.get("A long name on the server,>") == "5000" and head(1) == "10.65.0.1 /", f"{head(1)} {panel(1)[:9]}")
         names = [n for n, l, _ in panel(1) if n]
         ok("in order: directories, then names without regard to capitals",
-           names == ["Games", "pub", "A long name on the server,>", "big.dat", "empty.dat", "one.bin", "random.bin", "sector.bin"], str(names))
+           names == ["Games", "pub", "Tree", "A long name on the server,>", "big.dat", "empty.dat", "m1.bin", "m2.bin", "m3.bin",
+                     "one.bin", "random.bin", "sector.bin"], str(names))
 
         # --- from the server to the card
         for name in ("random.bin", "empty.dat", "one.bin", "sector.bin"):
@@ -293,13 +365,13 @@ def main():
         # --- directories on the server
         select(1, "Games")
         key("~M")
-        wait("RETURN enters a directory on the server", lambda: head(1) == "10.65.0.1:/Games", 20)
+        wait("RETURN enters a directory on the server", lambda: head(1) == "10.65.0.1 /Games", 20)
         ok("it has the way up first", [n for n, _, _ in panel(1) if n] == ["..", "Disk one.d81", "notes.txt"], str(panel(1)[:4]))
         if copy("a disk image copied to the card", 1, "Disk one.d81", 300):
             card_has("it is the server's, and in one piece", "Disk one.d81", open(WORK + "/ref/MEMM.D81", "rb").read(), one_piece=True)
         select(1, "..")
         key("~M")
-        wait("the way up leads back", lambda: head(1) == "10.65.0.1:/", 20)
+        wait("the way up leads back", lambda: head(1) == "10.65.0.1 /", 20)
 
         # --- from the card to the server
         select(0, "FTPTEST")
@@ -352,12 +424,114 @@ def main():
         key("y")
         says("and works as before", r"^Copied\.", 60)
 
-        # --- a server without MLSD, and nobody in particular
-        serve("--no-mlsd")
+        # --- marks: several files at once
+        for name in ("m1.bin", "m2.bin", "m3.bin"):
+            select(1, name)
+            key(" ")
+        ok("SPACE marks the entry under the bar, and the bar goes on", marked(1) == ["m1.bin", "m2.bin", "m3.bin"]
+           and [n.lower() for n, _, bar in panel(1) if bar] == ["one.bin"] and "3 marked" in foot(1), f"{marked(1)} {foot(1)}")
+        select(1, "m2.bin")
+        key(" ")
+        ok("SPACE again takes the mark away", marked(1) == ["m1.bin", "m3.bin"] and "2 marked" in foot(1), f"{marked(1)} {foot(1)}")
+        key("~U ")
+        key("~5")
+        if says("F5 copies what is marked, and says how many", r"^3 copied\.$", 120):
+            for name in ("m1.bin", "m2.bin", "m3.bin"):
+                card_has(f"{name} on the card is the server's", name, served(name))
+        ok("the marks are gone, the card's panel has the files", not marked(1) and "marked" not in foot(1)
+           and {"M1.BIN", "M2.BIN", "M3.BIN"} <= {n for n, _, _ in panel(0)}, f"{marked(1)} {foot(1)}")
+        key("~R*")
+        n = len([x for x, _, _ in panel(1) if x and x != ".."])
+        ok("* marks all of the panel", len(marked(1)) == n and f"{n} marked" in foot(1), f"{marked(1)} {foot(1)}")
+        key("*")
+        ok("* again: none", not marked(1) and "marked" not in foot(1), f"{marked(1)} {foot(1)}")
+        docker("exec", CONTAINER, "python3", "-c", "import random\nfor n, s in (('m1.bin', 41), ('m2.bin', 42), ('m3.bin', 43)):\n"
+               "    open('/srv/' + n, 'wb').write(random.Random(s).randbytes(3000))")
+        for name in ("m1.bin", "m2.bin", "m3.bin"):
+            select(1, name)
+            key(" ")
+        key("~5")
+        says("of several files, one that is there already is asked about by name", r"^m1\.bin is there already\. Replace it\? \(Y/N, A: all\)")
+        key("n")
+        says("N: the next one is asked about", r"^m2\.bin is there already")
+        key("a")
+        if says("A: that one and all after it are replaced", r"^2 copied, 1 not replaced\.$", 120):
+            card_has("the one not replaced is the old one", "m1.bin", served("m1.bin"))
+            card_has("the second is the new one", "m2.bin", random.Random(42).randbytes(3000))
+            card_has("the third too", "m3.bin", random.Random(43).randbytes(3000))
+
+        # --- a directory with all that is in it, from the server
+        select(1, "Tree")
+        key("~5")
+        if says("F5 on a directory copies it with all that is in it", r"^5 copied\.$", 400):
+            for name in TREE:
+                card_has(f"Tree/{name} on the card is the server's" + (", in one piece" if name.endswith(".d81") else ""),
+                         "TREE/" + name, served(name if name.endswith(".d81") else "Tree/" + name), one_piece=name.endswith(".d81"))
+            ok("its directories are on the card, the empty one too", {"TREE", "TREE/SUB", "TREE/SUB/DEEP", "TREE/EMPTY"} <= card_dirs(),
+               str(sorted(card_dirs())))
+        ok("the panels are where they were", head(0) == "SD:/" and head(1) == "10.65.0.1 /" and "TREE" in {n for n, _, _ in panel(0)}
+           and "Tree" in {n for n, _, _ in panel(1)}, f"{head(0)} | {head(1)}")
+        select(1, "Tree")
+        key("~5")
+        says("the same again: a file that is there is asked about", r"^a\.txt is there already")
+        key("a")
+        wait("the disk image in it is on its way", lambda: status().startswith("Copying file") and "Disk two" in status(), 200)
+        key("~C")
+        says("RUN/STOP ends all of it", r"copied, 1 not\. The last: Stopped: not copied\.", 60)
+        card_has("the card still has the old disk image, whole", "TREE/Sub/Deep/Disk two.d81", served("x.d81"), one_piece=True)
+
+        # --- a directory from the card to the server
+        select(0, "FTPTEST")
+        key("~5")
+        if says("a directory of the card to the server", r"^6 copied\.$", 300):
+            ok("the server has all of it (in the card's capitals)", not differ(ref_tree("FTPTEST"), server_tree("FTPTEST")),
+               differ(ref_tree("FTPTEST"), server_tree("FTPTEST")))
+        docker("exec", CONTAINER, "sh", "-c", "for f in /srv/FTPTEST/*.BIN '/srv/FTPTEST/SUB DIR/'*; do echo changed > \"$f\"; done")
+        select(0, "FTPTEST")
+        key("~5")
+        says("again: the server's directory is there, its files are asked about", r"^A LONG NAME WITH SPACES\.BIN is there already")
+        key("n")
+        says("the next", r"^EMPTY\.DAT is there already")
+        key("a")
+        if says("all but the first replaced", r"^5 copied, 1 not replaced\.$", 300):
+            want = ref_tree("FTPTEST")
+            want["A LONG NAME WITH SPACES.BIN"] = b"changed\n"
+            ok("and the server has them so", not differ(want, server_tree("FTPTEST")), differ(want, server_tree("FTPTEST")))
+        select(1, "pub")
+        key("~M")
+        wait("into another directory of the server", lambda: head(1) == "10.65.0.1 /pub", 20)
+        select(0, "BIG.BIN")
+        key(" ")
+        select(0, "TREE")
+        key(" ")
+        key("~5")
+        if says("a marked file and a marked directory go together", r"^6 copied\.$", 400):
+            got = server_tree("pub")
+            want = {"README.TXT": served("pub/readme.txt"), "BIG.BIN": open(WORK + "/ref/BIG.BIN", "rb").read(), "TREE": None,
+                    "TREE/SUB": None, "TREE/SUB/DEEP": None, "TREE/EMPTY": None}
+            want.update({"TREE/" + n.upper(): served(n if n.endswith(".d81") else "Tree/" + n) for n in TREE})
+            ok("the server has them, the directories in directories and the empty one too", not differ(want, got), differ(want, got))
+        ok("the server's panel shows them where it was", head(1) == "10.65.0.1 /pub"
+           and {"TREE", "BIG.BIN", "readme.txt"} <= {n for n, _, _ in panel(1)}, f"{head(1)} {panel(1)[:5]}")
+        select(1, "..")
+        key("~M")
+        wait("and back up", lambda: head(1) == "10.65.0.1 /", 20)
+
+        # --- a server without MLSD, at another port, and nobody in particular
+        serve("--no-mlsd", "--port", "2121")
         says("the server goes away: the program says so", r"^The server has closed", 60)
         ok("and the right panel is empty", "no server" in head(1) and not any(n for n, _, _ in panel(1)), str(panel(1)[:3]))
-        login("", "", "logging in as nobody (anonymous), on a server that knows only LIST")
-        ok("its listing is read all the same", [(n, l) for n, l, _ in panel(1) if n] == [("readme.txt", "1234")], str(panel(1)[:4]))
+        login("", "", "at its old port there is none now", r"^No FTP server answers there, at port 21\.")
+        login("", "", "logging in as nobody (anonymous), at port 2121, on a server that knows only LIST", address="10.65.0.1:2121")
+        ok("the panel names the port", head(1) == "10.65.0.1:2121 /", head(1))
+        ok("its listing is read all the same", [(n, l) for n, l, _ in panel(1) if n] == [("TREE", "<DIR>"), ("BIG.BIN", "300000"),
+           ("readme.txt", "1234")], str(panel(1)[:4]))
+        select(1, "TREE")
+        key("~5")
+        says("a directory from it: its files are asked about", r"^A\.TXT is there already")
+        key("a")
+        if says("and copied, with LIST's listings", r"^5 copied\.$", 400):
+            card_has("one of them", "TREE/Sub/b.bin", served("Tree/Sub/b.bin"))
         if copy("a file from it", 1, "readme.txt"):
             card_has("is what the server has", "readme.txt", served("pub/readme.txt"))
         select(0, "ONE.BIN")

@@ -114,6 +114,13 @@ MCPLIB.MEM LOADED HIGH AT $60200, 1014 BYTES
   a name and a password. Reading runs in Xemu and on an
   R6 on a home network, where it sends 510 to 670 KB a second; writing
   has run there on the internal card, at about 580 ([`src/memm`](../src/memm/README.md), "FTPD").
+- **`FTPC`** is the other end: an FTP client with two panels, the SD
+  card's files on the left and an FTP server's on the right. F5 copies
+  what is under the bar or marked to the other side, directories with
+  all that is in them. It is not a module but an ordinary program, with
+  FTPD's network and card code in it, so it needs neither MEMM nor this
+  core: it runs on the MEGA65's own core as well
+  ([`src/ftpc`](../src/ftpc/README.md)).
 - **`MEMTEST`**, on the same disk, tests the 128 KB themselves: nine
   checks (patterns, addresses, random data, a march, the DMA, a `MAP`
   window, the lower 384 KB unchanged, the VIC-IV showing a screen from
@@ -201,6 +208,7 @@ newest commit. On top of it:
 | `src/vhdl/mcp_fpu.vhdl` | Its arithmetic core |
 | `src/vhdl/mcp_ram.vhdl` | Its program memory |
 | [`src/memm/`](../src/memm/README.md) | MEMM: the loader, the modules (the FTP server among them), the example programs, MEMTEST, and their tests in Xemu |
+| [`src/ftpc/`](../src/ftpc/README.md) | FTPC: an FTP client with two panels for any MEGA65 core, and its test in Xemu |
 | `m65build/` | The Vivado build in Docker, and the utilization report |
 
 ## Building and testing
@@ -246,6 +254,14 @@ MEMM and the memory test (ACME, `m65rs`; the test wants the Xemu of the
 zsh src/memm/build.sh                   # src/memm/out/memm.d81, and the files in it
 python3 -I src/memm/test.py             # the disk in Xemu, with the 512 KB and without
 python3 -I src/memm/ftptest.py          # the FTP server in Xemu, with a Linux container as its network (needs Docker)
+```
+
+FTPC (ACME; its test wants what the FTP server's test wants, and the
+[memm repository](https://github.com/TiwazM/memm) beside this one):
+
+```
+sh src/ftpc/build.sh                    # src/ftpc/out/ftpc.d81: mount it and RUN"FTPC"
+python3 -I src/ftpc/ftpctest.py         # FTPC in Xemu against an FTP server in a container
 ```
 
 ## History

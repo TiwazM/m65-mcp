@@ -1,5 +1,5 @@
 ; panel.asm - the two panels: their lists, how they are drawn, the keys, and
-; what the keys do.
+; what the keys do (but for F5: copy.asm).
 ;
 ; A list is kept outside the program's 64 KB, where the processor reaches
 ; it through a 32-bit address: the entries one after the other from the
@@ -8,7 +8,7 @@
 ; directories first, then by name. A new entry is put where it belongs
 ; (ent_add looks that up by halving), so a list is in order at all times.
 ;
-; An entry:  +0  $80 a directory, $C0 the way up, 0 a file
+; An entry:  +0  $80 a directory, $C0 the way up, 0 a file; $20 more: marked
 ;            +1  its length, four bytes, low first
 ;            +5  how long its name is
 ;            +6  its name, 120 characters at most
@@ -22,6 +22,7 @@ P_BBANK         = 9             ; and the top one
 P_TBANK         = 10            ; where the index ends, in units of 64 KB
 P_SIZE          = 11            ; 2: the room for both
 P_FULL          = 13            ; an entry found no room
+P_MARKED        = 14            ; 2: entries that are marked
 PV              = 16            ; (the second list's variables are so far behind the first's)
 
 !zone
@@ -57,6 +58,8 @@ list_clear:
         sta pan+P_USED,x
         sta pan+P_USED+1,x
         sta pan+P_FULL,x
+        sta pan+P_MARKED,x
+        sta pan+P_MARKED+1,x
         rts
 
 ; ip = where the index has entry n16 of the list panel
@@ -406,6 +409,10 @@ get_sel:
         sta n16
         lda pan+P_CUR+1,x
         sta n16+1
+        ; (into get_ent)
+
+; the same of entry n16 of the list panel (there is one). rp stays at it.
+get_ent:
         jsr rec_ptr
         ldx #0
         ldz #0
@@ -472,6 +479,18 @@ find_name:
 ; --- the card's directory, into the left panel's list -----------------------------------
 !zone
 loc_list:
+        jsr loc_read
+        bcs +
+        lda #0                  ; it is gone: the root
+        sta cwd
+        jsr loc_read
++       lda #0
+        sta panel
+        jmp list_clamp
+
+; the directory cwd read into the left panel's list. Carry clear: there is
+; no such directory.
+loc_read:
         lda #0
         sta panel
         jsr list_clear
@@ -484,11 +503,7 @@ loc_list:
 +       sty nplen
         jsr goto_all
         bcs +
-        lda #0                  ; it is gone: the root
-        sta cwd
-        sta npath
-        sta nplen
-        jsr goto_all
+        rts
 +       lda nplen
         beq +
         jsr add_up
@@ -545,9 +560,8 @@ loc_list:
         lda #H_CLOSEDIR
         jsr hyppo
 .done   ldz #0
-        lda #0
-        sta panel
-        jmp list_clamp
+        sec
+        rts
 
 ; --- the panels on the screen ---------------------------------------------------------------
 draw:   ldx #0
@@ -612,7 +626,7 @@ draw_panel:
 +       ldx #<(fields+F_HOST)
         ldy #>(fields+F_HOST)
         jsr sprintl
-        lda #':'
+        lda #' '
         jsr emit
         ldx #<rcwd
         ldy #>rcwd
@@ -643,11 +657,22 @@ draw_panel:
         lda n16+1
         sbc pan+P_COUNT+1,x
         bcc .entry
+        lda #C_TEXT
+        jsr row_colour
         lda #$20
         ldx #38
         jsr fill
         bra .edge
-.entry  lda panel
+.entry  jsr rec_ptr
+        ldz #0
+        lda [rp],z
+        and #$20
+        beq .plain
+        lda #C_MARK
+        bra .col
+.plain  lda #C_TEXT
+.col    jsr row_colour
+        lda panel
         cmp active
         bne +
         ldx panel
@@ -700,6 +725,21 @@ draw_panel:
         ldy #>t_entries
         jsr sprint
         ldx panel
+        lda pan+P_MARKED,x
+        ora pan+P_MARKED+1,x
+        beq .nomark
+        lda pan+P_MARKED,x
+        sta num
+        lda pan+P_MARKED+1,x
+        sta num+1
+        lda #0
+        sta num+2
+        sta num+3
+        jsr sdec
+        ldx #<t_marked
+        ldy #>t_marked
+        jsr sprint
+.nomark ldx panel
         lda pan+P_FULL,x
         beq +
         ldx #<t_cut
@@ -707,7 +747,17 @@ draw_panel:
         jsr sprint
 +       rts
 
-; the entry at rp: its name in 27 places, its length in ten
+; the 38 places of a row from out on get the colour A
+row_colour:
+        pha
+        lda #38
+        sta cnt
+        lda #0
+        sta cnt+1
+        pla
+        jmp colour
+
+; the entry at rp: its name in 27 places, a star if it is marked, its length in ten
 !zone
 draw_entry:
         ldz #5
@@ -739,11 +789,16 @@ draw_entry:
         jsr emit
         inx
         bra .name
-.named  lda #' '
-        jsr emit
-        ldz #0
+.named  ldz #0
         lda [rp],z
         sta u1
+        and #$20
+        beq .nostar
+        lda #'*'
+        bra .star
+.nostar lda #' '
+.star   jsr emit
+        lda u1
         asl
         bpl +
         ldx #<t_up
@@ -842,9 +897,9 @@ main:   jsr pump
         jsr draw
         jmp main
 
-keytab: !byte $11, $91, $9d, $1d, $09, $13, $0d, $f1, $f3, $f5, $03, $1b
+keytab: !byte $11, $91, $9d, $1d, $09, $13, $0d, $f1, $f3, $f5, $03, $1b, $20, $2a
 KEYS = * - keytab
-keyvec: !word k_down, k_up, k_left, k_right, k_tab, k_home, k_open, k_server, k_reread, k_copy, quit, quit
+keyvec: !word k_down, k_up, k_left, k_right, k_tab, k_home, k_open, k_server, k_reread, k_copy, quit, quit, k_mark, k_all
 
 !zone
 k_down: ldx active
@@ -896,7 +951,81 @@ k_tab:  lda active
         sta active
         rts
 
+; SPACE: the entry under the bar is marked, or not any more; the bar goes on
+!zone
+k_mark: jsr get_sel
+        bcs .is
+        rts
+.is     lda nrec
+        and #$40
+        bne .down               ; (not the way up)
+        ldx active
+        ldz #0
+        lda [rp],z
+        eor #$20
+        sta [rp],z
+        and #$20
+        beq .off
+        inc pan+P_MARKED,x
+        bne .down
+        inc pan+P_MARKED+1,x
+        bra .down
+.off    lda pan+P_MARKED,x
+        bne .low
+        dec pan+P_MARKED+1,x
+.low    dec pan+P_MARKED,x
+.down   jmp k_down
+
+; *: what is marked in the panel with the bar is not any more, and the other way round
+k_all:  ldx active
+        lda #$20
+        ; (into marks)
+
+; the marks of list X: all of them turned around (A = $20), or taken away (A = 0)
+!zone
+marks:  stx panel
+        sta u3
+        lda #0
+        sta pan+P_MARKED,x
+        sta pan+P_MARKED+1,x
+        sta ji
+        sta ji+1
+.next   ldx panel
+        lda ji
+        cmp pan+P_COUNT,x
+        lda ji+1
+        sbc pan+P_COUNT+1,x
+        bcs .done
+        lda ji
+        sta n16
+        lda ji+1
+        sta n16+1
+        jsr rec_ptr
+        ldz #0
+        lda [rp],z
+        and #$40
+        bne .skip
+        lda [rp],z
+        and u3
+        eor u3
+        and #$20
+        sta u2                  ; (the mark as it is to be)
+        lda [rp],z
+        and #$df
+        ora u2
+        sta [rp],z
+        lda u2
+        beq .skip
+        ldx panel
+        inc pan+P_MARKED,x
+        bne .skip
+        inc pan+P_MARKED+1,x
+.skip   inw ji
+        bra .next
+.done   rts
+
 ; both sides read again
+!zone
 k_reread:
         jsr loc_list
         lda connected
@@ -1071,460 +1200,19 @@ k_open: jsr get_sel
         jsr rem_pwd
         jmp rem_list
 
-; F5: the file under the bar is copied to the other side
-!zone
-k_copy: lda connected
-        bne +
-        ldx #<t_needserver
-        ldy #>t_needserver
-        jmp status
-+       jsr get_sel
-        bcs +
-        rts
-+       lda nrec
-        bpl +
-        ldx #<t_isdir
-        ldy #>t_isdir
-        jmp status
-+       ldx #3
--       lda nrec+1,x
-        sta total,x
-        dex
-        bpl -
-        lda active
-        lbeq upload
-        ; (into download)
-
-; --- a file from the server onto the card ------------------------------------------------
-; Its data goes into free clusters as it comes; the FAT and the directory
-; are written when all of it is there (FTPD's way: fatw.asm).
-!zone
-download:
-        lda #0
-        sta argx
-        jsr resolve
-        bcc .name
-        jsr stor_check          ; may it be, and is it there already?
-        cmp #0
-        beq +
-        cmp #3
-        beq .card
-        cmp #4
-        beq .maynot
-.name   ldx #<t_badname
-        ldy #>t_badname
-        jmp status
-.card   ldx #<t_e_read
-        ldy #>t_e_read
-        jmp status
-.maynot ldx #<t_maynot
-        ldy #>t_maynot
-        jmp status
-+       lda o_exists
-        beq +
-        ldx #<t_over
-        ldy #>t_over
-        jsr confirm
-        bcs +
-        ldx #<t_blank
-        ldy #>t_blank
-        jmp status
-+       jsr stor_alloc          ; room for it
-        cmp #0
-        beq +
-        cmp #5
-        bne .card
-        ldx #<t_e_one
-        ldy #>t_e_one
-        jmp status
-+       jsr data_open
-        bcs +
-        ldx #<t_nodata2
-        ldy #>t_nodata2
-        jmp status_reply
-+       jsr stor_buffer
-        lda #4
-        sta xkind
-        lda #0
-        sta xdone
-        sta xerr
-        sta hold
-        lda ticks
-        sta w_last
-        lda ticks+1
-        sta w_last+1
-        ldx #<t_retr
-        ldy #>t_retr
-        jsr ftp1
-        cmp #'1'
-        beq .go
-        lda #0
-        sta rx_on
-        sta xkind
-        jsr data_break
-        jsr store_stop
-        ldx #<t_refused
-        ldy #>t_refused
-        jmp status_reply
-.go     jsr copy_begin
-.loop   jsr pump
-        jsr store_step
-        lda xerr
-        bne .err
-        lda xdone
-        bne .done
-        ldx #3
--       lda e_size,x
-        sta pdone,x
-        dex
-        bpl -
-        jsr progress
-        jsr stopkey
-        bcc .loop
-        lda #8
-        sta xerr
-.err    lda #0
-        sta rx_on
-        sta xkind
-        jsr data_break
-        jsr store_stop
-        jsr settle
-        jmp copy_failed
-.done   lda #0
-        sta rx_on
-        sta xkind
-        jsr data_done
-        jsr ftp_final
-        jsr loc_list
-        ldx #<t_copied
-        ldy #>t_copied
-        jmp status
-
-; --- a file from the card to the server ---------------------------------------------------
-!zone
-upload: lda #0
-        sta argx
-        jsr resolve
-        bcc .nofile
-        jsr find_file
-        bcc .nofile
-        lda dirent+D_ATTR
-        and #A_DIR
-        beq +
-.nofile ldx #<t_nofile
-        ldy #>t_nofile
-        jmp status
-+       ldx #3
--       lda dirent+D_LENGTH,x
-        sta remaining,x
-        sta total,x
-        lda dirent+D_CLUSTER,x
-        sta f_cluster,x
-        dex
-        bpl -
-        lda #PV                 ; has the server a file of that name?
-        sta panel
-        jsr find_name
-        bcc +
-        ldx #<t_over
-        ldy #>t_over
-        jsr confirm
-        bcs +
-        ldx #<t_blank
-        ldy #>t_blank
-        jmp status
-+       jsr file_open
-        bcs +
-        ldx #<t_e_read
-        ldy #>t_e_read
-        jmp status
-+       jsr data_open
-        bcs +
-        ldx #<t_nodata2
-        ldy #>t_nodata2
-        jmp status_reply
-+       lda #3
-        sta xkind
-        lda #0
-        sta xdone
-        sta xerr
-        sta hold
-        ldx #<t_stor
-        ldy #>t_stor
-        jsr ftp1
-        cmp #'1'
-        beq .go
-        lda #0
-        sta xkind
-        jsr data_break
-        ldx #<t_refused
-        ldy #>t_refused
-        jmp status_reply
-.go     jsr copy_begin
-.loop   jsr pump
-        lda conns+CONN+c_state
-        cmp #3
-        bne .broken
-        lda conns+CONN+c_flags  ; (the server closes it in the middle: it cannot go on)
-        and #CF_FINGOT
-        bne .broken
-        jsr file_step
-        lda xerr
-        bne .err
-        lda xdone
-        bne .sent
-        jsr .prog
-        jsr stopkey
-        bcc .loop
-.stop   lda #8
-        sta xerr
-        bra .err
-.broken lda #0
-        sta xerr
-.err    lda #0
-        sta xkind
-        sta hold
-        jsr sd_idle
-        jsr data_break
-        jsr settle
-        jsr rem_list
-        jmp copy_failed
-.sent   lda #0                  ; all of it is in the buffer: our FIN after its last byte,
-        sta hold
-        lda conns+CONN+c_flags
-        ora #CF_CLOSE
-        sta conns+CONN+c_flags
-        lda #CONN
-        sta cx
-        jsr tcp_out
-.drain  lda conns+CONN+c_state  ; and the wait until the server has all of it and has closed too
-        beq .closed
-        jsr pump
-        jsr .prog
-        jsr stopkey
-        bcc .drain
-        bra .stop
-.closed lda conns+CONN+c_flags
-        and #CF_ABORT
-        bne .broken
-        lda #0
-        sta xkind
-        jsr ftp_final
-        cmp #'2'
-        beq +
-        ldx #<t_refused
-        ldy #>t_refused
-        jsr status_reply
-        jmp rem_list
-+       jsr rem_list
-        ldx #<t_copied
-        ldy #>t_copied
-        jmp status
-
-; how far it is: what has left the card, less what the server has not acknowledged yet
-.prog   sec
-        lda total
-        sbc remaining
-        sta pdone
-        lda total+1
-        sbc remaining+1
-        sta pdone+1
-        lda total+2
-        sbc remaining+2
-        sta pdone+2
-        lda total+3
-        sbc remaining+3
-        sta pdone+3
-        sec
-        lda conns+CONN+c_txlen
-        sbc conns+CONN+c_txack
-        sta m16
-        lda conns+CONN+c_txlen+1
-        sbc conns+CONN+c_txack+1
-        sta m16+1
-        sec
-        lda pdone
-        sbc m16
-        sta pdone
-        lda pdone+1
-        sbc m16+1
-        sta pdone+1
-        bcs +
-        lda pdone+2
-        bne ++
-        dec pdone+3
-++      dec pdone+2
-+       jmp progress
-
-; --- what a copy says while it runs, and when it fails ---------------------------------------
-!zone
-copy_begin:
-        ldx #<t_copying
-        ldy #>t_copying
-        jsr status
-        lda #40
-        sta lim
-        ldx #<line
-        ldy #>line
-        jsr sprintl
-        lda #$ff
-        sta plast
-        lda #0
-        ldx #3
--       sta pdone,x
-        dex
-        bpl -
-        rts
-
-; pdone of total, a few times a second: in KB, and as a percentage
-!zone
-progress:
-        lda ticks
-        and #$f0
-        cmp plast
-        bne +
-.rts    rts
-+       sta plast
-        lda #ROW_STATUS
-        ldx #52
-        jsr at
-        lda pdone+1
-        sta num
-        lda pdone+2
-        sta num+1
-        lda pdone+3
-        sta num+2
-        lda #0
-        sta num+3
-        lsr num+2
-        ror num+1
-        ror num
-        lsr num+2
-        ror num+1
-        ror num
-        jsr sdec
-        ldx #<t_kb
-        ldy #>t_kb
-        jsr sprint
-        ldx #3
--       lda pdone,x
-        sta pa,x
-        lda total,x
-        sta pb,x
-        dex
-        bpl -
-.scale  lda pb+3                ; both halved until the length is below 512
-        ora pb+2
-        bne +
-        lda pb+1
-        cmp #2
-        bcc .scaled
-+       lsr pb+3
-        ror pb+2
-        ror pb+1
-        ror pb
-        lsr pa+3
-        ror pa+2
-        ror pa+1
-        ror pa
-        bra .scale
-.scaled lda pb
-        ora pb+1
-        beq .rts                ; (a length of 0, or one the listing did not say)
-        lda pb                  ; (never more than all of it)
-        cmp pa
-        lda pb+1
-        sbc pa+1
-        bcs +
-        lda pb
-        sta pa
-        lda pb+1
-        sta pa+1
-+       lda #0                  ; a hundred times what is done ...
-        sta m16
-        sta m16+1
-        ldx #100
--       clc
-        lda m16
-        adc pa
-        sta m16
-        lda m16+1
-        adc pa+1
-        sta m16+1
-        dex
-        bne -
-        lda #0                  ; ... divided by the length
-        sta pq
--       lda m16
-        cmp pb
-        lda m16+1
-        sbc pb+1
-        bcc +
-        sec
-        lda m16
-        sbc pb
-        sta m16
-        lda m16+1
-        sbc pb+1
-        sta m16+1
-        inc pq
-        bne -
-+       lda pq
-        sta num
-        lda #0
-        sta num+1
-        sta num+2
-        sta num+3
-        jsr sdec
-        ldx #<t_pct
-        ldy #>t_pct
-        jmp sprint
-
-; why a copy ended early: xerr
-!zone
-copy_failed:
-        lda xerr
-        cmp #9
-        bcc +
-        lda #4
-+       asl
-        tax
-        lda .why+1,x
-        tay
-        lda .why,x
-        tax
-        jmp status
-.why    !word t_e_broken, t_e_gone, t_e_broken, t_e_read, t_e_write, t_e_full, t_e_pieces, t_e_one, t_e_stop
-
 ; --- the panels' texts -----------------------------------------------------------------------
 t_sd:           !text "SD:", 0
 t_slash:        !text "/", 0
 t_noserver:     !text "no server: F1", 0
 t_entries:      !text " entries ", 0
+t_marked:       !text " marked ", 0
 t_cut:          !text "(and more) ", 0
 t_up:           !text "      <UP>", 0
 t_dir:          !text "     <DIR>", 0
 t_kb:           !text " KB  ", 0
 t_pct:          !text "%   ", 0
-t_ask_host:     !text "The FTP server's address: ", 0
+t_ask_host:     !text "The FTP server's address[:port]: ", 0
 t_ask_user:     !text "User (none: anonymous): ", 0
 t_ask_pass:     !text "Password: ", 0
 t_lost:         !text "The server has closed the connection.", 0
 t_nodir:        !text "That directory cannot be entered.", 0
-t_needserver:   !text "No server yet: F1 asks for one.", 0
-t_isdir:        !text "A directory is not copied in this version: RETURN enters it.", 0
-t_badname:      !text "The card cannot have a file of that name.", 0
-t_maynot:       !text "Not replaced: a directory, a read-only file, or a mounted disk image.", 0
-t_over:         !text "There is a file of that name on the other side. Replace it? (Y/N)", 0
-t_nodata2:      !text "No connection for the file. ", 0
-t_nofile:       !text "The card has no such file.", 0
-t_copying:      !text "Copying ", 0
-t_copied:       !text "Copied.", 0
-t_e_broken:     !text "The connection broke: not copied.", 0
-t_e_gone:       !text "The server sent nothing for a minute: not copied.", 0
-t_e_read:       !text "The card cannot be read.", 0
-t_e_write:      !text "The card cannot be written.", 0
-t_e_full:       !text "The card is full: not copied.", 0
-t_e_pieces:     !text "The card's free room is in too many pieces: not copied.", 0
-t_e_one:        !text "No room for a disk image in one piece: not copied.", 0
-t_e_stop:       !text "Stopped: not copied.", 0

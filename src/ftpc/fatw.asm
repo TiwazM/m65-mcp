@@ -96,6 +96,7 @@ q3              = $4f
         +v ~i1, 1
         +v ~i2, 1
         +v ~cnt32, 4
+        +v ~e_isdir, 1          ; the entry dir_add makes is a directory's
 !if va > wvars + $100 { !error "too many variables for writing" }
 
 !macro mov32 .d, .s {
@@ -1685,7 +1686,10 @@ dir_add:
         bpl -
         ldy #11
         lda #$20                ; a file, changed since the last backup
-        sta (ent),y
+        ldx e_isdir
+        beq .attr
+        lda #$10                ; or a directory
+.attr   sta (ent),y
         jsr ent_file
         lda f_atend             ; at the directory's end: the mark goes after it
         beq +
