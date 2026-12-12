@@ -18,6 +18,9 @@ checks), and it has run on a MEGA65 R6 with ROM 920413:**
   Another reader found the card's new directories and files as they
   should be, the disk image in one piece, and the card's count of free
   clusters right after they were deleted again.
+- **0.2 on the release core (2026-12-12):** a whole directory with the
+  directories in it copied in one go, in ordinary use; it looked right,
+  and nothing was compared byte for byte there.
 - **0.1 on the release core 0.97 (2026-12-11):** a disk image from the
   card to a server, and five files (0 bytes to 3 MB, a disk image among
   them) from the server to the card, each byte for byte the original by
@@ -94,7 +97,8 @@ directory that is there already on the other side is added to.
 ## Not tried
 
 - A board other than the R6, PAL, a core other than release 0.97.
-- What is new in 0.2 on the release core (it ran on M65-MCP's).
+- On the release core, the checks 0.2 had on M65-MCP's (it has copied a
+  directory tree there, see above).
 - On the board: a server that knows only LIST, a full card, a directory
   that is there already on the server. (Xemu's test has them.)
 - Directories with hundreds of entries, or many levels deep.
